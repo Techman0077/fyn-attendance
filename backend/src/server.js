@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { CONFIG } from './config.js';
+import { CONFIG, normalizeOrigin } from './config.js';
 import { initDatabase } from './db/connection.js';
 import authRoutes from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
@@ -14,12 +14,25 @@ initDatabase();
 
 const app = express();
 
-app.use(
-  cors({
-    origin: CONFIG.clientOrigin.split(',').map((s) => s.trim()),
-    credentials: true,
-  })
-);
+const allowedOriginsSet = new Set(CONFIG.allowedOrigins);
+
+const corsOptions = {
+  origin(origin, callback) {
+    // Allow non-browser / same-origin requests with no Origin header (e.g., health checks, curl)
+    if (!origin) return callback(null, true);
+    if (allowedOriginsSet.has(normalizeOrigin(origin))) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '15mb' }));
 app.use('/uploads', express.static(CONFIG.uploadsDir));
 

@@ -7,7 +7,7 @@ import {
 } from './themes.js';
 
 const TOKEN_KEY = 'ams_jwt_token';
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 
 export function getAuthToken() {
   try {
@@ -44,6 +44,7 @@ async function apiRequest(path, options = {}) {
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     ...options,
     headers,
   });
