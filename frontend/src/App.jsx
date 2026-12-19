@@ -1,0 +1,364 @@
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  getAuthToken,
+  setAuthToken,
+  fetchPublicBootstrap,
+  fetchMyAccess,
+  fetchAppSettingsAndThemes,
+  fetchEmployees,
+  fetchAttendance,
+  updateAppSettings,
+  uploadAssetToStorage,
+  signOutUser,
+} from './lib/api.js';
+import { hasPerm } from './lib/permissions.js';
+import {
+  DEFAULT_BRANDING,
+  DEFAULT_COLORS,
+  DEFAULT_LOGIN_CONFIG,
+  DEFAULT_MENU_CONFIG,
+  DEFAULT_SYSTEM_CONFIG,
+  applyThemeAndSettings,
+} from './lib/themes.js';
+import Login from './components/Login.jsx';
+import Dashboard from './components/Dashboard.jsx';
+import Employees from './components/Employees.jsx';
+import Attendance from './components/Attendance.jsx';
+import CalendarView from './components/CalendarView.jsx';
+import Reports from './components/Reports.jsx';
+import Company from './components/Company.jsx';
+import IdCards from './components/IdCards.jsx';
+import SuperAdminPanel from './components/SuperAdminPanel.jsx';
+import ChangePasswordModal from './components/ChangePasswordModal.jsx';
+import { KeyIcon, MenuIcon } from './components/Icons.jsx';
+
+function readHashRoute() {
+  if (typeof window === 'undefined') return 'dashboard';
+  const h = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  return h || 'dashboard';
+}
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [access, setAccess] = useState(null);
+  const [authError, setAuthError] = useState('');
+
+  const [employees, setEmployees] = useState([]);
+  const [attendance, setAttendance] = useState([]);
+  const [themes, setThemes] = useState([]);
+  const [previewTheme, setPreviewTheme] = useState(null);
+
+  const [settings, setSettings] = useState({
+    branding: DEFAULT_BRANDING,
+    colors: DEFAULT_COLORS,
+    login_config: DEFAULT_LOGIN_CONFIG,
+    menu_config: DEFAULT_MENU_CONFIG,
+    system_config: DEFAULT_SYSTEM_CONFIG,
+    active_theme_id: null,
+  });
+  const [publicBootstrap, setPublicBootstrap] = useState({
+    branding: DEFAULT_BRANDING,
+    colors: DEFAULT_COLORS,
+    login_config: DEFAULT_LOGIN_CONFIG,
+    active_theme: null,
+  });
+
+  const [page, setPage] = useState(readHashRoute);
+  const [open, setOpen] = useState(false);
+  const [showPwModal, setShowPwModal] = useState(false);
+
+  const loadAuthenticatedWorkspace = useCallback(async (knownAccess = null) => {
+    try {
+      const myAccess = knownAccess || (await fetchMyAccess());
+      if (!myAccess?.profile || myAccess.profile.status !== 'active') {
+        setAuthToken('');
+        setAccess(null);
+        setAuthError('Your account is inactive or no longer exists. Contact the Super Admin.');
+        return;
+      }
+      setAccess(myAccess);
+      setAuthError('');
+
+      const [{ settings: loadedSettings, themes: loadedThemes }, emps, atts] = await Promise.all([
+        fetchAppSettingsAndThemes(),
+        fetchEmployees().catch(() => []),
+        fetchAttendance().catch(() => []),
+      ]);
+      setSettings(loadedSettings);
+      setThemes(loadedThemes);
+      setEmployees(emps);
+      setAttendance(atts);
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) {
+        setAuthToken('');
+        setAccess(null);
+      }
+      setAuthError(error?.message || 'Session expired. Please sign in again.');
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      const pub = await fetchPublicBootstrap();
+      if (!active) return;
+      setPublicBootstrap(pub);
+
+      const token = getAuthToken();
+      if (token) {
+        await loadAuthenticatedWorkspace();
+      } else {
+        applyThemeAndSettings(pub.branding, pub.colors, pub.active_theme);
+      }
+      if (active) setBooting(false);
+    }
+
+    init();
+    return () => { active = false; };
+  }, [loadAuthenticatedWorkspace]);
+
+  const activeTheme = useMemo(() => {
+    if (previewTheme) return previewTheme;
+    if (settings.active_theme_id && themes.length) {
+      return themes.find((t) => t.id === settings.active_theme_id) || null;
+    }
+    return publicBootstrap.active_theme || null;
+  }, [previewTheme, settings.active_theme_id, themes, publicBootstrap.active_theme]);
+
+  useEffect(() => {
+    if (access) {
+      const effectiveColors = previewTheme?.config?.colors || settings.colors;
+      applyThemeAndSettings(settings.branding, effectiveColors, activeTheme);
+    } else {
+      applyThemeAndSettings(publicBootstrap.branding, publicBootstrap.colors, publicBootstrap.active_theme);
+    }
+  }, [access, settings, activeTheme, previewTheme, publicBootstrap]);
+
+  const visibleMenu = useMemo(() => {
+    if (!access) return [];
+    const roleSlug = access.role?.slug || '';
+    const menuSrc = Array.isArray(settings.menu_config) && settings.menu_config.length
+      ? settings.menu_config
+      : DEFAULT_MENU_CONFIG;
+
+    return [...menuSrc]
+      .sort((a, b) => (a.order || 0) - (b.order || 0))
+      .filter((item) => {
+        if (!item.enabled && item.key !== 'superadmin') return false;
+        if (!hasPerm(access, item.perm)) return false;
+        if (access.is_super_admin) return true;
+        if (Array.isArray(item.roles) && item.roles.length > 0 && roleSlug) {
+          return item.roles.includes(roleSlug);
+        }
+        return true;
+      });
+  }, [access, settings.menu_config]);
+
+  useEffect(() => {
+    const onHashChange = () => setPage(readHashRoute());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (!access) return;
+    const allowedKeys = new Set(visibleMenu.map((m) => m.key));
+    if (!allowedKeys.has(page)) {
+      const fallback = visibleMenu[0]?.key || 'dashboard';
+      if (fallback !== page) {
+        setPage(fallback);
+        window.location.hash = `#${fallback}`;
+      }
+    }
+  }, [access, page, visibleMenu]);
+
+  const navigate = (key) => {
+    setPage(key);
+    window.location.hash = `#${key}`;
+    setOpen(false);
+  };
+
+  const company = useMemo(
+    () => ({
+      name: settings.branding?.companyName || '',
+      color: settings.branding?.idCardColor || '#1d4ed8',
+      logo: settings.branding?.companyLogo || '',
+      address: settings.branding?.companyAddress || '',
+    }),
+    [settings.branding]
+  );
+
+  const handleSaveCompany = async (nextCompany) => {
+    let logoVal = nextCompany.logo || '';
+    if (logoVal && logoVal.startsWith('data:')) {
+      logoVal = await uploadAssetToStorage(logoVal, 'branding');
+    }
+    const nextBranding = {
+      ...settings.branding,
+      companyName: nextCompany.name || '',
+      idCardColor: nextCompany.color || '#1d4ed8',
+      companyLogo: logoVal,
+      companyAddress: nextCompany.address || '',
+    };
+    await updateAppSettings({ branding: nextBranding }, 'Customer / Company Details Updated', 'Customer Details');
+    setSettings((p) => ({ ...p, branding: nextBranding }));
+  };
+
+  const handleLogout = async () => {
+    await signOutUser();
+    setAccess(null);
+    setEmployees([]);
+    setAttendance([]);
+    setPreviewTheme(null);
+    const pub = await fetchPublicBootstrap();
+    setPublicBootstrap(pub);
+    applyThemeAndSettings(pub.branding, pub.colors, pub.active_theme);
+  };
+
+  if (booting) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div className="panel" style={{ padding: '24px 36px' }}>
+          <strong>Loading Attendance Management System...</strong>
+        </div>
+      </div>
+    );
+  }
+
+  if (!access) {
+    return (
+      <div>
+        {authError && (
+          <div className="alert" style={{ margin: 0, borderRadius: 0, textAlign: 'center' }}>
+            {authError}
+          </div>
+        )}
+        <Login
+          branding={publicBootstrap.branding}
+          loginConfig={publicBootstrap.login_config}
+          onLoginSuccess={async (loginAccess) => {
+            await loadAuthenticatedWorkspace(loginAccess);
+          }}
+        />
+      </div>
+    );
+  }
+
+  const renderPage = () => {
+    if (page === 'superadmin') {
+      if (!access.is_super_admin && !hasPerm(access, 'superadmin.access')) {
+        return (
+          <div className="panel">
+            <div className="alert">Unauthorized: Only Super Admin can access this route.</div>
+          </div>
+        );
+      }
+      return (
+        <SuperAdminPanel
+          access={access}
+          employees={employees}
+          attendance={attendance}
+          settings={settings}
+          themes={themes}
+          activeTheme={activeTheme}
+          onPreviewTheme={setPreviewTheme}
+          onRefreshApp={() => loadAuthenticatedWorkspace(access)}
+        />
+      );
+    }
+
+    const activeMenuEntry = visibleMenu.find((m) => m.key === page);
+    if (!activeMenuEntry) {
+      return (
+        <div className="panel">
+          <div className="alert">
+            You do not have permission to access this module. Contact your Super Admin.
+          </div>
+        </div>
+      );
+    }
+
+    const commonProps = { employees, attendance, company, access };
+    switch (page) {
+      case 'dashboard':
+        return <Dashboard {...commonProps} welcomeText={settings.branding?.welcomeText} />;
+      case 'employees':
+        return <Employees {...commonProps} setEmployees={setEmployees} setAttendance={setAttendance} />;
+      case 'attendance':
+        return (
+          <Attendance
+            {...commonProps}
+            setAttendance={setAttendance}
+            systemConfig={settings.system_config}
+          />
+        );
+      case 'calendar':
+        return <CalendarView {...commonProps} />;
+      case 'reports':
+        return <Reports {...commonProps} />;
+      case 'company':
+        return <Company company={company} setCompany={handleSaveCompany} access={access} />;
+      case 'idcards':
+        return <IdCards {...commonProps} />;
+      default:
+        return <Dashboard {...commonProps} welcomeText={settings.branding?.welcomeText} />;
+    }
+  };
+
+  return (
+    <div className="shell">
+      <aside className={`side noprint ${open ? 'open' : ''}`}>
+        <div className="brand">
+          {settings.branding?.companyLogo ? <img src={settings.branding.companyLogo} alt="" /> : null}
+          <span>{settings.branding?.appName || company.name || 'Attendance System'}</span>
+        </div>
+        <nav>
+          {visibleMenu.map((item) => (
+            <button
+              key={item.key}
+              className={page === item.key ? 'active' : ''}
+              onClick={() => navigate(item.key)}
+            >
+              <span className="nav-item-inner">
+                <MenuIcon name={item.icon} size={16} />
+                <span>{item.label}</span>
+              </span>
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="main">
+        <header className="top noprint">
+          <button className="menu" onClick={() => setOpen(!open)}>Menu</button>
+          <span className="header-subtext">{settings.branding?.headerText || 'Attendance Portal'}</span>
+          {previewTheme && <span className="tag leave">Theme Preview Active</span>}
+          <span className="user">
+            <b>{access.profile.full_name}</b>{' '}
+            <span className="tag future-pill">{access.role?.name || (access.is_super_admin ? 'Super Admin' : 'User')}</span>
+          </span>
+          <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
+            <KeyIcon size={14} /> Password
+          </button>
+          <button type="button" className="btn-sm" onClick={handleLogout}>Log out</button>
+        </header>
+
+        <main className="content">{renderPage()}</main>
+
+        {settings.branding?.footerText && (
+          <footer className="app-footer noprint">
+            {settings.branding.footerText}
+          </footer>
+        )}
+      </div>
+
+      {showPwModal && (
+        <ChangePasswordModal
+          username={access.profile.username}
+          onClose={() => setShowPwModal(false)}
+        />
+      )}
+    </div>
+  );
+}

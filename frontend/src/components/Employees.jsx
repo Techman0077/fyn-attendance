@@ -1,0 +1,433 @@
+import { useState } from 'react';
+import { flushSync } from 'react-dom';
+import { BLOOD, uid, loadImage } from '../utils.js';
+import { idCardsPdf } from '../pdf.js';
+import { upsertEmployee, deleteEmployeeById, uploadAssetToStorage } from '../lib/api.js';
+import { hasPerm } from '../lib/permissions.js';
+import { IdCard } from './IdCards.jsx';
+import { EyeIcon, EditIcon, TrashIcon, DownloadIcon, PrintIcon, UserPlusIcon, CloseIcon } from './Icons.jsx';
+
+const blank = { code: '', name: '', photo: '', designation: '', ctc: '', site: '', contact: '', emergency: '', blood: '', address: '' };
+const REQ = {
+  code: 'Employee ID',
+  name: 'Employee Name',
+  designation: 'Designation',
+  ctc: 'CTC',
+  site: 'Client Site',
+  contact: 'Contact Number',
+  emergency: 'Emergency Contact Number',
+  blood: 'Blood Group',
+  address: 'Address',
+};
+
+export default function Employees({ employees, setEmployees, setAttendance, company, access }) {
+  const [f, setF] = useState(null);
+  const [errs, setErrs] = useState({});
+  const [apiErr, setApiErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState('');
+  const [viewEmpId, setViewEmpId] = useState(null);
+  const [printEmp, setPrintEmp] = useState(null);
+
+  const canAdd = hasPerm(access, 'employees.add');
+  const canEdit = hasPerm(access, 'employees.edit');
+  const canDelete = hasPerm(access, 'employees.delete');
+  const canDownloadId = hasPerm(access, 'idcards.download');
+  const canPrintId = hasPerm(access, 'idcards.print');
+
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+
+  const list = employees.filter((e) =>
+    [e.code, e.name, e.designation, e.site, e.contact, e.blood]
+      .join(' ')
+      .toLowerCase()
+      .includes(q.toLowerCase())
+  );
+
+  const viewedEmp = viewEmpId ? employees.find((e) => e.id === viewEmpId) || null : null;
+
+  const save = async () => {
+    const isEdit = Boolean(f.id);
+    if ((isEdit && !canEdit) || (!isEdit && !canAdd)) {
+      setApiErr('Permission denied.');
+      return;
+    }
+
+    const er = {};
+    Object.entries(REQ).forEach(([k, l]) => {
+      if (!String(f[k] ?? '').trim()) er[k] = `${l} is required`;
+    });
+    ['contact', 'emergency'].forEach((k) => {
+      if (f[k] && !/^[+\d][\d\s-]{6,14}$/.test(String(f[k]).trim())) {
+        er[k] = 'Enter a valid phone number';
+      }
+    });
+    if (f.ctc !== '' && !(Number(f.ctc) >= 0)) er.ctc = 'CTC must be a number';
+    if (f.code && employees.some((e) => e.code.toLowerCase() === String(f.code).trim().toLowerCase() && e.id !== f.id)) {
+      er.code = 'This Employee ID already exists';
+    }
+    setErrs(er);
+    setApiErr('');
+    if (Object.keys(er).length) return;
+
+    setBusy(true);
+    try {
+      let photoVal = f.photo || '';
+      if (photoVal && photoVal.startsWith('data:')) {
+        photoVal = await uploadAssetToStorage(photoVal, 'employees');
+      }
+      const rec = {
+        ...f,
+        id: f.id || uid(),
+        code: String(f.code).trim(),
+        name: String(f.name).trim(),
+        photo: photoVal,
+      };
+      const saved = await upsertEmployee(rec, isEdit);
+      setEmployees((p) => (isEdit ? p.map((e) => (e.id === saved.id ? saved : e)) : [...p, saved]));
+      setF(null);
+    } catch (error) {
+      setApiErr(error?.message || 'Could not save employee.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const del = async (e) => {
+    if (!canDelete) return;
+    if (!confirm(`Delete ${e.name} and all their attendance records?`)) return;
+    try {
+      await deleteEmployeeById(e);
+      setEmployees((p) => p.filter((x) => x.id !== e.id));
+      setAttendance((p) => p.filter((a) => a.empId !== e.id));
+      if (viewEmpId === e.id) setViewEmpId(null);
+    } catch (error) {
+      alert(error?.message || 'Could not delete employee.');
+    }
+  };
+
+  const photo = async (file) => {
+    if (file) {
+      try {
+        set('photo', await loadImage(file, 300, 360, 'cover'));
+      } catch {
+        alert('Could not read that image.');
+      }
+    }
+  };
+
+  const handleDownloadIdCard = (e) => {
+    if (!canDownloadId) return;
+    idCardsPdf([e], company);
+  };
+
+  const handlePrintIdCard = (e) => {
+    if (!canPrintId) return;
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      setPrintEmp(null);
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    flushSync(() => setPrintEmp(e));
+    window.print();
+    setTimeout(() => {
+      if (!window.matchMedia || !window.matchMedia('print').matches) cleanup();
+    }, 1000);
+  };
+
+  const fld = (k, type = 'text', extra = {}) => (
+    <label>
+      {REQ[k]} *
+      <input type={type} value={f[k] ?? ''} onChange={(e) => set(k, e.target.value)} {...extra} />
+      {errs[k] && <em>{errs[k]}</em>}
+    </label>
+  );
+
+  return (
+    <div>
+      <div className={printEmp ? 'noprint' : ''}>
+        <div className="bar">
+          <h2 className="title">
+            Employees <span className="muted">({employees.length})</span>
+          </h2>
+          <input
+            className="search"
+            placeholder="Search by name, ID, site..."
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {canAdd && (
+            <button
+              className="primary btn-icon"
+              onClick={() => {
+                setF(blank);
+                setErrs({});
+                setApiErr('');
+              }}
+            >
+              <UserPlusIcon /> Add employee
+            </button>
+          )}
+        </div>
+
+        <div className="panel tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Photo</th>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Designation</th>
+                <th>CTC</th>
+                <th>Client Site</th>
+                <th>Contact</th>
+                <th>Emergency</th>
+                <th>Blood</th>
+                <th>Address</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((e) => (
+                <tr key={e.id}>
+                  <td>
+                    {e.photo ? <img className="thumb" src={e.photo} alt={e.name} /> : <span className="thumb ph" />}
+                  </td>
+                  <td><strong>{e.code}</strong></td>
+                  <td>{e.name}</td>
+                  <td>{e.designation}</td>
+                  <td>{Number(e.ctc || 0).toLocaleString()}</td>
+                  <td>{e.site}</td>
+                  <td>{e.contact}</td>
+                  <td>{e.emergency}</td>
+                  <td><span className="blood-pill">{e.blood}</span></td>
+                  <td className="addr-cell" title={e.address}>{e.address}</td>
+                  <td className="actions">
+                    <div className="action-group">
+                      <button
+                        type="button"
+                        className="btn-sm btn-icon"
+                        title="View Employee Details"
+                        aria-label={`View ${e.name}`}
+                        onClick={() => setViewEmpId(e.id)}
+                      >
+                        <EyeIcon size={14} /> View
+                      </button>
+                      {canDownloadId && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-icon primary-outline"
+                          title="Download ID Card PDF"
+                          aria-label={`Download ID Card for ${e.name}`}
+                          onClick={() => handleDownloadIdCard(e)}
+                        >
+                          <DownloadIcon size={14} /> Download ID Card
+                        </button>
+                      )}
+                      {canPrintId && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-icon"
+                          title="Print ID Card"
+                          aria-label={`Print ID Card for ${e.name}`}
+                          onClick={() => handlePrintIdCard(e)}
+                        >
+                          <PrintIcon size={14} /> Print ID
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-icon"
+                          title="Edit Employee"
+                          onClick={() => {
+                            setF({ ...blank, ...e });
+                            setErrs({});
+                            setApiErr('');
+                          }}
+                        >
+                          <EditIcon size={14} /> Edit
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-icon danger"
+                          title="Delete Employee"
+                          onClick={() => del(e)}
+                        >
+                          <TrashIcon size={14} /> Delete
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {!list.length && (
+                <tr>
+                  <td colSpan="11" className="empty">
+                    {employees.length
+                      ? 'No employees match your search.'
+                      : 'No employees yet. Select "Add employee" to create the first one.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Employee Details View Modal */}
+        {viewedEmp && (
+          <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setViewEmpId(null)}>
+            <div className="dialog dialog-lg">
+              <div className="modal-head">
+                <div>
+                  <h3>Employee Details</h3>
+                  <p className="muted" style={{ margin: 0 }}>Complete profile &amp; corporate ID card preview</p>
+                </div>
+                <button type="button" className="icon-close" aria-label="Close" onClick={() => setViewEmpId(null)}>
+                  <CloseIcon size={18} />
+                </button>
+              </div>
+
+              <div className="emp-view-grid">
+                <div className="emp-profile-col">
+                  <div className="emp-profile-hero">
+                    {viewedEmp.photo ? (
+                      <img className="preview emp-detail-photo" src={viewedEmp.photo} alt={viewedEmp.name} />
+                    ) : (
+                      <span className="preview ph emp-detail-photo">No photo</span>
+                    )}
+                    <div>
+                      <span className="emp-code-badge">{viewedEmp.code}</span>
+                      <h4 className="emp-detail-name">{viewedEmp.name}</h4>
+                      <p className="emp-detail-role">{viewedEmp.designation}</p>
+                      <p className="muted" style={{ margin: '4px 0 0' }}>Site: <strong>{viewedEmp.site}</strong></p>
+                    </div>
+                  </div>
+
+                  <div className="detail-grid">
+                    <div className="detail-item"><span>Employee ID</span><strong>{viewedEmp.code || '-'}</strong></div>
+                    <div className="detail-item"><span>Full Name</span><strong>{viewedEmp.name || '-'}</strong></div>
+                    <div className="detail-item"><span>Designation</span><strong>{viewedEmp.designation || '-'}</strong></div>
+                    <div className="detail-item"><span>CTC</span><strong>{viewedEmp.ctc !== '' && viewedEmp.ctc != null ? Number(viewedEmp.ctc).toLocaleString() : '-'}</strong></div>
+                    <div className="detail-item"><span>Client Site</span><strong>{viewedEmp.site || '-'}</strong></div>
+                    <div className="detail-item"><span>Blood Group</span><strong><span className="blood-pill">{viewedEmp.blood || '-'}</span></strong></div>
+                    <div className="detail-item"><span>Contact Number</span><strong>{viewedEmp.contact || '-'}</strong></div>
+                    <div className="detail-item"><span>Emergency Contact Number</span><strong>{viewedEmp.emergency || '-'}</strong></div>
+                    <div className="detail-item full"><span>Full Address</span><strong>{viewedEmp.address || '-'}</strong></div>
+                  </div>
+                </div>
+
+                <div className="emp-card-col">
+                  <div className="card-preview-box">
+                    <div className="card-preview-label">ID Card Preview (86mm × 110mm)</div>
+                    <div className="card-scale-wrap">
+                      <IdCard e={viewedEmp} co={company} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="row-end">
+                {canDelete && (
+                  <button type="button" className="btn-icon danger" onClick={() => del(viewedEmp)}>
+                    <TrashIcon /> Delete
+                  </button>
+                )}
+                {canEdit && (
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    onClick={() => {
+                      const target = { ...blank, ...viewedEmp };
+                      setViewEmpId(null);
+                      setF(target);
+                      setErrs({});
+                      setApiErr('');
+                    }}
+                  >
+                    <EditIcon /> Edit
+                  </button>
+                )}
+                {canPrintId && (
+                  <button type="button" className="btn-icon" onClick={() => handlePrintIdCard(viewedEmp)}>
+                    <PrintIcon /> Print ID Card
+                  </button>
+                )}
+                {canDownloadId && (
+                  <button type="button" className="primary btn-icon" onClick={() => handleDownloadIdCard(viewedEmp)}>
+                    <DownloadIcon /> Download ID Card
+                  </button>
+                )}
+                <button type="button" onClick={() => setViewEmpId(null)}>Close</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Add / Edit Employee Modal */}
+        {f && (
+          <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setF(null)}>
+            <div className="dialog">
+              <div className="modal-head">
+                <h3>{f.id ? 'Edit employee' : 'Add employee'}</h3>
+                <button type="button" className="icon-close" aria-label="Close" onClick={() => setF(null)}>
+                  <CloseIcon size={18} />
+                </button>
+              </div>
+              <div className="form">
+                {fld('code')}
+                {fld('name')}
+                {fld('designation')}
+                {fld('ctc', 'number', { min: 0 })}
+                {fld('site')}
+                {fld('contact', 'tel')}
+                {fld('emergency', 'tel')}
+                <label>
+                  Blood Group *
+                  <select value={f.blood || ''} onChange={(e) => set('blood', e.target.value)}>
+                    <option value="">Select</option>
+                    {BLOOD.map((b) => <option key={b}>{b}</option>)}
+                  </select>
+                  {errs.blood && <em>{errs.blood}</em>}
+                </label>
+                <label className="full">
+                  Address *
+                  <textarea rows="2" value={f.address || ''} onChange={(e) => set('address', e.target.value)} />
+                  {errs.address && <em>{errs.address}</em>}
+                </label>
+                <div className="full photo-up">
+                  {f.photo ? <img className="preview" src={f.photo} alt="Employee preview" /> : <span className="preview ph">No photo</span>}
+                  <div>
+                    <label className="filebtn">
+                      Upload photo
+                      <input type="file" accept="image/*" hidden onChange={(e) => photo(e.target.files[0])} />
+                    </label>
+                    {f.photo && <button type="button" className="ghost" onClick={() => set('photo', '')}>Remove</button>}
+                  </div>
+                </div>
+              </div>
+              {apiErr && <div className="alert">{apiErr}</div>}
+              <div className="row-end">
+                <button type="button" onClick={() => setF(null)}>Cancel</button>
+                <button type="button" className="primary" onClick={save} disabled={busy}>
+                  {busy ? 'Saving...' : 'Save employee'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {printEmp && (
+        <div className="print-only-cards">
+          <IdCard e={printEmp} co={company} />
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,718 @@
+import { useState, useEffect, useMemo } from 'react';
+import { STATUS_META, statusLabel, today, ymd, isSundayDate, uid, cat } from '../utils.js';
+import { upsertAttendanceBatch, deleteAttendanceRecord, deleteAttendanceByEmpDate } from '../lib/api.js';
+import { hasPerm } from '../lib/permissions.js';
+import { CheckIcon, EditIcon, TrashIcon } from './Icons.jsx';
+
+export default function Attendance({ employees, attendance, setAttendance, access, systemConfig }) {
+  const defaultIn = systemConfig?.defaultInTime || '09:00';
+  const defaultOut = systemConfig?.defaultOutTime || '18:00';
+
+  const canAdd = hasPerm(access, 'attendance.add');
+  const canEdit = hasPerm(access, 'attendance.edit');
+  const canDelete = hasPerm(access, 'attendance.delete');
+  const canPrevDate = hasPerm(access, 'attendance.previous_date');
+
+  const [selectedDate, setSelectedDate] = useState(today());
+  const [mode, setMode] = useState('bulk');
+  const [bulkDrafts, setBulkDrafts] = useState({});
+  const [bulkMsg, setBulkMsg] = useState('');
+  const [bulkErr, setBulkErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [indEmpId, setIndEmpId] = useState('');
+  const [indForm, setIndForm] = useState({ status: '', inTime: '', outTime: '' });
+  const [indMsg, setIndMsg] = useState('');
+  const [indErr, setIndErr] = useState('');
+  const [q, setQ] = useState('');
+
+  const t = today();
+  const yesterday = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return ymd(d);
+  }, []);
+  const isFuture = selectedDate > t;
+  const isPast = selectedDate < t;
+  const isSun = isSundayDate(selectedDate);
+  const prevBlocked = isPast && !canPrevDate;
+
+  const dateRecordMap = useMemo(() => {
+    const m = {};
+    attendance.forEach((a) => {
+      if (a.date === selectedDate) m[a.empId] = a;
+    });
+    return m;
+  }, [attendance, selectedDate]);
+
+  useEffect(() => {
+    const next = {};
+    employees.forEach((e) => {
+      const existing = dateRecordMap[e.id];
+      if (existing) {
+        next[e.id] = {
+          status: existing.status,
+          inTime: existing.status === 'Present' ? (existing.inTime || defaultIn) : '',
+          outTime: existing.status === 'Present' ? (existing.outTime || defaultOut) : '',
+        };
+      } else {
+        next[e.id] = { status: '', inTime: '', outTime: '' };
+      }
+    });
+    setBulkDrafts(next);
+    setBulkErr('');
+  }, [selectedDate, employees, dateRecordMap, defaultIn, defaultOut]);
+
+  useEffect(() => {
+    if (!indEmpId) {
+      setIndForm({ status: '', inTime: '', outTime: '' });
+      setIndErr('');
+      return;
+    }
+    const existing = dateRecordMap[indEmpId];
+    if (existing) {
+      setIndForm({
+        status: existing.status,
+        inTime: existing.status === 'Present' ? (existing.inTime || defaultIn) : '',
+        outTime: existing.status === 'Present' ? (existing.outTime || defaultOut) : '',
+      });
+    } else {
+      setIndForm({ status: '', inTime: '', outTime: '' });
+    }
+    setIndErr('');
+  }, [indEmpId, selectedDate, dateRecordMap, defaultIn, defaultOut]);
+
+  const handleDateChange = (newDate) => {
+    if (!newDate) return;
+    setSelectedDate(newDate);
+    setBulkMsg('');
+    setBulkErr('');
+    setIndMsg('');
+    setIndErr('');
+  };
+
+  const upsertAttendanceRecords = async (entries) => {
+    const prepared = entries.map(({ empId, date, status, inTime, outTime }) => {
+      const existing = attendance.find((a) => a.empId === empId && a.date === date);
+      return {
+        id: existing?.id || uid(),
+        empId,
+        date,
+        status,
+        inTime: status === 'Present' ? inTime : '',
+        outTime: status === 'Present' ? outTime : '',
+      };
+    });
+
+    const savedRows = await upsertAttendanceBatch(prepared);
+    setAttendance((prev) => {
+      let next = [...prev];
+      savedRows.forEach((rec) => {
+        next = next.filter((a) => !(a.empId === rec.empId && a.date === rec.date));
+        next.push(rec);
+      });
+      return next;
+    });
+  };
+
+  const setBulkRow = (empId, field, value) => {
+    setBulkMsg('');
+    setBulkErr('');
+    setBulkDrafts((prev) => {
+      const cur = prev[empId] || { status: '', inTime: '', outTime: '' };
+      if (field === 'status') {
+        if (value === 'Present') {
+          return {
+            ...prev,
+            [empId]: { status: value, inTime: cur.inTime || defaultIn, outTime: cur.outTime || defaultOut },
+          };
+        }
+        return { ...prev, [empId]: { status: value, inTime: '', outTime: '' } };
+      }
+      return { ...prev, [empId]: { ...cur, [field]: value } };
+    });
+  };
+
+  const markUnmarkedBulk = (status) => {
+    setBulkMsg('');
+    setBulkErr('');
+    setBulkDrafts((prev) => {
+      const next = { ...prev };
+      employees.forEach((e) => {
+        if (!next[e.id]?.status) {
+          next[e.id] = {
+            status,
+            inTime: status === 'Present' ? defaultIn : '',
+            outTime: status === 'Present' ? defaultOut : '',
+          };
+        }
+      });
+      return next;
+    });
+  };
+
+  const saveAllBulk = async () => {
+    setBulkMsg('');
+    setBulkErr('');
+    if (!selectedDate) return setBulkErr('Please select a date.');
+    if (prevBlocked) return setBulkErr('Your role does not have permission to enter or edit previous date attendance.');
+    if (!employees.length) return setBulkErr('Add employees first.');
+
+    const toSave = [];
+    for (const e of employees) {
+      const row = bulkDrafts[e.id];
+      if (!row || !row.status) continue;
+      const existing = dateRecordMap[e.id];
+      if (existing && !canEdit) {
+        return setBulkErr('Your role does not have permission to edit existing attendance records.');
+      }
+      if (!existing && !canAdd) {
+        return setBulkErr('Your role does not have permission to add attendance records.');
+      }
+      if (row.status === 'Present' && row.inTime && row.outTime && row.outTime < row.inTime) {
+        return setBulkErr(`Check-out time must be after check-in time for ${e.name} (${e.code}).`);
+      }
+      toSave.push({
+        empId: e.id,
+        date: selectedDate,
+        status: row.status,
+        inTime: row.inTime,
+        outTime: row.outTime,
+      });
+    }
+
+    if (!toSave.length) {
+      return setBulkErr('Select an attendance status for at least one employee before saving.');
+    }
+
+    setBusy(true);
+    try {
+      await upsertAttendanceRecords(toSave);
+      setBulkMsg(`Saved attendance for ${toSave.length} employee${toSave.length > 1 ? 's' : ''} on ${selectedDate}.`);
+    } catch (error) {
+      setBulkErr(error?.message || 'Failed to save attendance.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearSavedRow = async (empId) => {
+    if (!canDelete) return;
+    try {
+      await deleteAttendanceByEmpDate(empId, selectedDate);
+      setAttendance((prev) => prev.filter((a) => !(a.empId === empId && a.date === selectedDate)));
+      setBulkMsg('');
+    } catch (error) {
+      alert(error?.message || 'Could not clear attendance record.');
+    }
+  };
+
+  const selectIndStatus = (status) => {
+    setIndMsg('');
+    setIndErr('');
+    setIndForm((prev) => ({
+      status,
+      inTime: status === 'Present' ? (prev.inTime || defaultIn) : '',
+      outTime: status === 'Present' ? (prev.outTime || defaultOut) : '',
+    }));
+  };
+
+  const saveIndividual = async () => {
+    setIndMsg('');
+    setIndErr('');
+    if (!selectedDate) return setIndErr('Select a date first.');
+    if (prevBlocked) return setIndErr('Your role does not have permission to enter or edit previous date attendance.');
+    if (!indEmpId) return setIndErr('Select an employee.');
+    const existing = dateRecordMap[indEmpId];
+    if (existing && !canEdit) return setIndErr('Your role does not have permission to edit existing attendance.');
+    if (!existing && !canAdd) return setIndErr('Your role does not have permission to add attendance.');
+    if (!indForm.status) return setIndErr('Select an attendance status (P, A, CL, SL, PL, or Sunday).');
+    if (indForm.status === 'Present' && indForm.inTime && indForm.outTime && indForm.outTime < indForm.inTime) {
+      return setIndErr('Check-out time must be after check-in time.');
+    }
+
+    setBusy(true);
+    try {
+      await upsertAttendanceRecords([
+        {
+          empId: indEmpId,
+          date: selectedDate,
+          status: indForm.status,
+          inTime: indForm.inTime,
+          outTime: indForm.outTime,
+        },
+      ]);
+      const e = employees.find((x) => x.id === indEmpId);
+      setIndMsg(`Saved ${statusLabel(indForm.status)} for ${e?.name || 'employee'} on ${selectedDate}.`);
+    } catch (error) {
+      setIndErr(error?.message || 'Failed to save attendance.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const emp = (id) => employees.find((e) => e.id === id);
+  const selectedIndEmp = indEmpId ? emp(indEmpId) : null;
+  const savedIndRecord = indEmpId ? dateRecordMap[indEmpId] : null;
+
+  const dateStats = useMemo(() => {
+    const recs = Object.values(dateRecordMap);
+    return {
+      marked: recs.length,
+      present: recs.filter((r) => r.status === 'Present').length,
+      absent: recs.filter((r) => r.status === 'Absent / LOP').length,
+      leave: recs.filter((r) => cat(r.status) === 'leave').length,
+      sunday: recs.filter((r) => r.status === 'Sunday').length,
+    };
+  }, [dateRecordMap]);
+
+  const list = [...attendance]
+    .filter((a) =>
+      `${emp(a.empId)?.name || ''} ${emp(a.empId)?.code || ''} ${a.date} ${a.status}`
+        .toLowerCase()
+        .includes(q.toLowerCase())
+    )
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  return (
+    <div>
+      <div className="bar">
+        <h2 className="title">Attendance</h2>
+        <div className="date-picker-box">
+          <label className="inline-label">
+            <span>Select Date</span>
+            <input
+              type="date"
+              value={selectedDate}
+              min={canPrevDate ? undefined : t}
+              onChange={(e) => handleDateChange(e.target.value)}
+              aria-label="Attendance Date"
+            />
+          </label>
+          {canPrevDate && (
+            <button type="button" className="btn-sm" onClick={() => handleDateChange(yesterday)}>
+              Yesterday
+            </button>
+          )}
+          <button type="button" className="btn-sm" onClick={() => handleDateChange(t)}>
+            Today
+          </button>
+          {selectedDate === t && <span className="tag present">Today</span>}
+          {isPast && <span className="tag leave">Previous Date</span>}
+          {isSun && <span className="tag sunday">Sunday</span>}
+          {isFuture && <span className="tag future-pill">Future Date</span>}
+        </div>
+      </div>
+
+      <div className="att-toolbar panel">
+        <div className="mode-tabs" role="tablist" aria-label="Attendance Entry Mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'bulk'}
+            className={mode === 'bulk' ? 'tab-btn active' : 'tab-btn'}
+            onClick={() => { setMode('bulk'); setBulkMsg(''); setBulkErr(''); }}
+          >
+            Option 1: Date-wise Bulk Attendance
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'individual'}
+            className={mode === 'individual' ? 'tab-btn active' : 'tab-btn'}
+            onClick={() => { setMode('individual'); setIndMsg(''); setIndErr(''); }}
+          >
+            Option 2: Individual Employee Attendance
+          </button>
+        </div>
+
+        <div className="att-mini-stats">
+          <span>Marked: <strong>{dateStats.marked}/{employees.length}</strong></span>
+          <span className="dot-sep">•</span>
+          <span className="c-present">P: <strong>{dateStats.present}</strong></span>
+          <span className="c-absent">A: <strong>{dateStats.absent}</strong></span>
+          <span className="c-leave">Leave: <strong>{dateStats.leave}</strong></span>
+          <span className="c-sunday">Sun: <strong>{dateStats.sunday}</strong></span>
+        </div>
+      </div>
+
+      {prevBlocked && (
+        <div className="alert">
+          Your role does not have Previous Date Attendance permission. Viewing saved records only.
+        </div>
+      )}
+
+      {isFuture && (
+        <div className="info-banner">
+          Selected date (<strong>{selectedDate}</strong>) is a future date. Records are not automatically marked Present or Absent — you may manually set statuses if needed.
+        </div>
+      )}
+
+      {!employees.length && (
+        <div className="alert">Add employees on the Employees page first to mark attendance.</div>
+      )}
+
+      {mode === 'bulk' && (
+        <div className="panel">
+          <div className="bar">
+            <div>
+              <h3 style={{ margin: 0 }}>Bulk Attendance — {selectedDate}</h3>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Mark attendance for all employees on {selectedDate}. Existing records load automatically.
+              </p>
+            </div>
+            {(canAdd || canEdit) && !prevBlocked && (
+              <div className="bulk-quick-actions">
+                {!isFuture && employees.length > 0 && (
+                  <button type="button" className="btn-sm" onClick={() => markUnmarkedBulk('Present')}>
+                    Mark Unmarked as P – Present
+                  </button>
+                )}
+                {isSun && employees.length > 0 && (
+                  <button type="button" className="btn-sm" onClick={() => markUnmarkedBulk('Sunday')}>
+                    Mark Unmarked as Sunday
+                  </button>
+                )}
+                <button type="button" className="primary btn-icon" onClick={saveAllBulk} disabled={!employees.length || busy}>
+                  <CheckIcon /> {busy ? 'Saving...' : 'Save All Attendance'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {bulkErr && <div className="alert">{bulkErr}</div>}
+          {bulkMsg && <div className="ok-banner">{bulkMsg}</div>}
+
+          <div className="tablewrap" style={{ marginTop: 12 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Employee ID</th>
+                  <th>Employee Name</th>
+                  <th>Designation</th>
+                  <th>Attendance Status</th>
+                  <th>Check-in Time</th>
+                  <th>Check-out Time</th>
+                  <th>Saved</th>
+                </tr>
+              </thead>
+              <tbody>
+                {employees.map((e) => {
+                  const row = bulkDrafts[e.id] || { status: '', inTime: '', outTime: '' };
+                  const savedRec = dateRecordMap[e.id];
+                  const noTime = row.status !== 'Present';
+                  const rowDisabled = prevBlocked || (savedRec ? !canEdit : !canAdd);
+                  return (
+                    <tr key={e.id} className={savedRec ? 'row-saved' : ''}>
+                      <td><strong>{e.code}</strong></td>
+                      <td>{e.name}</td>
+                      <td>{e.designation}</td>
+                      <td style={{ minWidth: 195 }}>
+                        <select
+                          aria-label={`Status for ${e.name}`}
+                          value={row.status}
+                          disabled={rowDisabled}
+                          onChange={(ev) => setBulkRow(e.id, 'status', ev.target.value)}
+                          className={row.status ? `status-select ${cat(row.status)}` : 'status-select'}
+                        >
+                          <option value="">-- Select Status --</option>
+                          {STATUS_META.map((s) => (
+                            <option key={s.value} value={s.value}>{s.label}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td style={{ minWidth: 130 }}>
+                        <input
+                          type="time"
+                          aria-label={`Check-in time for ${e.name}`}
+                          disabled={noTime || rowDisabled}
+                          value={noTime ? '' : row.inTime}
+                          onChange={(ev) => setBulkRow(e.id, 'inTime', ev.target.value)}
+                        />
+                      </td>
+                      <td style={{ minWidth: 130 }}>
+                        <input
+                          type="time"
+                          aria-label={`Check-out time for ${e.name}`}
+                          disabled={noTime || rowDisabled}
+                          value={noTime ? '' : row.outTime}
+                          onChange={(ev) => setBulkRow(e.id, 'outTime', ev.target.value)}
+                        />
+                      </td>
+                      <td className="actions">
+                        {savedRec ? (
+                          <div className="saved-cell">
+                            <span className={`tag ${cat(savedRec.status)}`}>{statusLabel(savedRec.status)}</span>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="btn-xs ghost danger"
+                                title="Clear saved attendance for this date"
+                                onClick={() => clearSavedRow(e.id)}
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="muted">Not saved</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!employees.length && (
+                  <tr>
+                    <td colSpan="7" className="empty">No employees available. Add employees first.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {employees.length > 0 && (canAdd || canEdit) && !prevBlocked && (
+            <div className="row-end">
+              <button type="button" className="primary btn-icon" onClick={saveAllBulk} disabled={busy}>
+                <CheckIcon /> {busy ? 'Saving...' : 'Save All Attendance'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'individual' && (
+        <div className="panel">
+          <h3>Individual Employee Attendance — {selectedDate}</h3>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Select an employee for <strong>{selectedDate}</strong> to view or update their status. Saving updates only this employee and syncs with the bulk table.
+          </p>
+
+          <div className="form" style={{ marginBottom: 16 }}>
+            <label>
+              Select Employee
+              <select
+                value={indEmpId}
+                onChange={(e) => {
+                  setIndEmpId(e.target.value);
+                  setIndMsg('');
+                  setIndErr('');
+                }}
+              >
+                <option value="">-- Choose an employee --</option>
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.code} - {e.name} ({e.designation})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {selectedIndEmp ? (
+            <div className="ind-card">
+              <div className="ind-emp-head">
+                <div className="ind-emp-info">
+                  {selectedIndEmp.photo ? (
+                    <img className="thumb" src={selectedIndEmp.photo} alt={selectedIndEmp.name} />
+                  ) : (
+                    <span className="thumb ph" />
+                  )}
+                  <div>
+                    <strong>{selectedIndEmp.name}</strong>
+                    <div className="muted">
+                      ID: {selectedIndEmp.code} • {selectedIndEmp.designation} • Site: {selectedIndEmp.site}
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  {savedIndRecord ? (
+                    <span className={`tag ${cat(savedIndRecord.status)}`}>
+                      Saved: {statusLabel(savedIndRecord.status)}
+                      {savedIndRecord.inTime ? ` (${savedIndRecord.inTime}–${savedIndRecord.outTime || ''})` : ''}
+                    </span>
+                  ) : (
+                    <span className="tag future-pill">No saved attendance for {selectedDate}</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="ind-section-label">Primary Status (P / A)</div>
+              <div className="pa-grid">
+                <button
+                  type="button"
+                  disabled={prevBlocked}
+                  className={`pa-btn present ${indForm.status === 'Present' ? 'selected' : ''}`}
+                  onClick={() => selectIndStatus('Present')}
+                >
+                  <span className="pa-code">P</span>
+                  <span>
+                    <strong>Present</strong>
+                    <small>Mark employee as present</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={prevBlocked}
+                  className={`pa-btn absent ${indForm.status === 'Absent / LOP' ? 'selected' : ''}`}
+                  onClick={() => selectIndStatus('Absent / LOP')}
+                >
+                  <span className="pa-code">A</span>
+                  <span>
+                    <strong>Absent / LOP</strong>
+                    <small>Loss of pay / absent</small>
+                  </span>
+                </button>
+              </div>
+
+              <div className="ind-section-label">Leave &amp; Sunday Options</div>
+              <div className="other-status-grid">
+                {STATUS_META.filter((s) => s.value !== 'Present' && s.value !== 'Absent / LOP').map((s) => (
+                  <button
+                    key={s.value}
+                    type="button"
+                    disabled={prevBlocked}
+                    className={`status-chip ${s.cat} ${indForm.status === s.value ? 'selected' : ''}`}
+                    onClick={() => selectIndStatus(s.value)}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="form" style={{ marginTop: 16 }}>
+                <label>
+                  Check-in Time
+                  <input
+                    type="time"
+                    disabled={indForm.status !== 'Present' || prevBlocked}
+                    value={indForm.status === 'Present' ? indForm.inTime : ''}
+                    onChange={(e) => { setIndForm((p) => ({ ...p, inTime: e.target.value })); setIndErr(''); }}
+                  />
+                </label>
+                <label>
+                  Check-out Time
+                  <input
+                    type="time"
+                    disabled={indForm.status !== 'Present' || prevBlocked}
+                    value={indForm.status === 'Present' ? indForm.outTime : ''}
+                    onChange={(e) => { setIndForm((p) => ({ ...p, outTime: e.target.value })); setIndErr(''); }}
+                  />
+                </label>
+              </div>
+
+              {indErr && <div className="alert">{indErr}</div>}
+              {indMsg && <div className="ok-banner">{indMsg}</div>}
+
+              <div className="row-end">
+                {savedIndRecord && canDelete && (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={async () => {
+                      await clearSavedRow(indEmpId);
+                      setIndMsg(`Cleared saved attendance for ${selectedIndEmp.name} on ${selectedDate}.`);
+                    }}
+                  >
+                    Clear Saved Record
+                  </button>
+                )}
+                {(canAdd || canEdit) && !prevBlocked && (
+                  <button type="button" className="primary btn-icon" onClick={saveIndividual} disabled={busy}>
+                    <CheckIcon /> {busy ? 'Saving...' : savedIndRecord ? 'Update Attendance' : 'Save Attendance'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="empty">Choose an employee above to mark or update attendance for {selectedDate}.</p>
+          )}
+        </div>
+      )}
+
+      <div className="bar" style={{ marginTop: 22 }}>
+        <h3>Saved Attendance Records ({list.length})</h3>
+        <input
+          className="search"
+          placeholder="Search records by employee, date, status..."
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+      </div>
+
+      <div className="panel tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Employee ID</th>
+              <th>Employee Name</th>
+              <th>Designation</th>
+              <th>Status</th>
+              <th>Check-in</th>
+              <th>Check-out</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((a) => {
+              const e = emp(a.empId);
+              return (
+                <tr key={a.id}>
+                  <td>{a.date}</td>
+                  <td>{e?.code || '-'}</td>
+                  <td>{e?.name || 'Deleted Employee'}</td>
+                  <td>{e?.designation || '-'}</td>
+                  <td><span className={`tag ${cat(a.status)}`}>{statusLabel(a.status)}</span></td>
+                  <td>{a.inTime || '-'}</td>
+                  <td>{a.outTime || '-'}</td>
+                  <td className="actions">
+                    <div className="action-group">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-icon"
+                          onClick={() => {
+                            setSelectedDate(a.date);
+                            setIndEmpId(a.empId);
+                            setMode('individual');
+                            setIndMsg('');
+                            setIndErr('');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                        >
+                          <EditIcon size={14} /> Edit
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-icon danger"
+                          onClick={async () => {
+                            if (!confirm('Delete this record?')) return;
+                            try {
+                              await deleteAttendanceRecord(a);
+                              setAttendance((p) => p.filter((x) => x.id !== a.id));
+                            } catch (error) {
+                              alert(error?.message || 'Could not delete record.');
+                            }
+                          }}
+                        >
+                          <TrashIcon size={14} /> Delete
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!list.length && (
+              <tr>
+                <td colSpan="8" className="empty">No attendance records yet.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

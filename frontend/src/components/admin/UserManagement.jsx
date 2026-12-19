@@ -1,0 +1,459 @@
+import { useState } from 'react';
+import { invokeAdminUsers } from '../../lib/api.js';
+import { CloseIcon, EditIcon, EyeIcon, KeyIcon, TrashIcon, UserPlusIcon } from '../Icons.jsx';
+
+const emptyForm = {
+  full_name: '',
+  username: '',
+  password: '',
+  confirm_password: '',
+  email: '',
+  phone: '',
+  role_id: '',
+  status: 'active',
+};
+
+export default function UserManagement({ users, roles, access, onReload }) {
+  const [q, setQ] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [modal, setModal] = useState(null); // { mode: 'create' | 'edit' | 'view' | 'reset', user? }
+  const [form, setForm] = useState(emptyForm);
+  const [resetPw, setResetPw] = useState({ password: '', confirm: '' });
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const isCallerSuperAdmin = Boolean(access?.is_super_admin);
+  const callerId = access?.profile?.id;
+
+  const getUserRole = (u) => u.user_roles?.[0]?.roles || null;
+
+  const filtered = users.filter((u) => {
+    const r = getUserRole(u);
+    const hay = `${u.full_name} ${u.username} ${u.email || ''} ${u.phone || ''} ${r?.name || ''}`.toLowerCase();
+    if (q && !hay.includes(q.toLowerCase())) return false;
+    if (roleFilter && r?.id !== roleFilter) return false;
+    if (statusFilter && u.status !== statusFilter) return false;
+    return true;
+  });
+
+  const selectableRoles = roles.filter((r) => isCallerSuperAdmin || !r.is_super_admin);
+
+  const openCreate = () => {
+    const defaultRole = selectableRoles.find((r) => !r.is_super_admin) || selectableRoles[0];
+    setForm({ ...emptyForm, role_id: defaultRole?.id || '' });
+    setErr('');
+    setMsg('');
+    setModal({ mode: 'create' });
+  };
+
+  const openEdit = (u) => {
+    const r = getUserRole(u);
+    setForm({
+      full_name: u.full_name || '',
+      username: u.username || '',
+      password: '',
+      confirm_password: '',
+      email: u.email || '',
+      phone: u.phone || '',
+      role_id: r?.id || '',
+      status: u.status || 'active',
+    });
+    setErr('');
+    setMsg('');
+    setModal({ mode: 'edit', user: u });
+  };
+
+  const handleCreateOrEdit = async (e) => {
+    e.preventDefault();
+    setErr('');
+    if (!form.full_name.trim()) return setErr('Full name is required.');
+    if (!form.role_id) return setErr('Please select a role.');
+
+    if (modal.mode === 'create') {
+      if (!/^[a-z0-9._-]{3,32}$/.test(form.username.trim().toLowerCase())) {
+        return setErr('Username must be 3-32 characters using a-z, 0-9, ., _, or -.');
+      }
+      if (form.password.length < 6) return setErr('Password must be at least 6 characters.');
+      if (form.password !== form.confirm_password) return setErr('Passwords do not match.');
+    }
+
+    setBusy(true);
+    try {
+      if (modal.mode === 'create') {
+        await invokeAdminUsers({
+          action: 'create_user',
+          full_name: form.full_name.trim(),
+          username: form.username.trim().toLowerCase(),
+          password: form.password,
+          email: form.email.trim(),
+          phone: form.phone.trim(),
+          role_id: form.role_id,
+          status: form.status,
+        });
+        setMsg(`User "${form.username.trim().toLowerCase()}" created successfully.`);
+      } else {
+        await invokeAdminUsers({
+          action: 'update_user',
+          user_id: modal.user.id,
+          full_name: form.full_name.trim(),
+          email: form.email.trim(),
+          phone: form.phone.trim(),
+          role_id: form.role_id,
+          status: form.status,
+        });
+        setMsg(`User "${modal.user.username}" updated successfully.`);
+      }
+      setModal(null);
+      await onReload();
+    } catch (error) {
+      setErr(error?.message || 'User operation failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleStatus = async (u) => {
+    setErr('');
+    setMsg('');
+    const nextStatus = u.status === 'active' ? 'inactive' : 'active';
+    setBusy(true);
+    try {
+      await invokeAdminUsers({ action: 'toggle_status', user_id: u.id, status: nextStatus });
+      setMsg(`User "${u.username}" is now ${nextStatus}.`);
+      await onReload();
+    } catch (error) {
+      setErr(error?.message || 'Could not update status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    setErr('');
+    if (resetPw.password.length < 6) return setErr('Password must be at least 6 characters.');
+    if (resetPw.password !== resetPw.confirm) return setErr('Passwords do not match.');
+    setBusy(true);
+    try {
+      await invokeAdminUsers({
+        action: 'reset_password',
+        user_id: modal.user.id,
+        password: resetPw.password,
+      });
+      setMsg(`Password reset for "${modal.user.username}".`);
+      setModal(null);
+      setResetPw({ password: '', confirm: '' });
+      await onReload();
+    } catch (error) {
+      setErr(error?.message || 'Password reset failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (u) => {
+    if (!confirm(`Delete user "${u.full_name}" (${u.username})? This cannot be undone.`)) return;
+    setErr('');
+    setMsg('');
+    setBusy(true);
+    try {
+      await invokeAdminUsers({ action: 'delete_user', user_id: u.id });
+      setMsg(`User "${u.username}" deleted.`);
+      await onReload();
+    } catch (error) {
+      setErr(error?.message || 'Could not delete user.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="panel">
+        <div className="bar">
+          <div>
+            <h3 style={{ margin: 0 }}>User Management</h3>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Create and manage user accounts, assign roles, reset passwords, and control active status.
+            </p>
+          </div>
+          <button type="button" className="primary btn-icon" onClick={openCreate}>
+            <UserPlusIcon /> Create User
+          </button>
+        </div>
+
+        <div className="form" style={{ marginTop: 12 }}>
+          <label>
+            Search Users
+            <input
+              placeholder="Search by name, username, email, phone..."
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
+          <label>
+            Filter by Role
+            <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+              <option value="">All Roles</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </label>
+          <label>
+            Filter by Status
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">All Statuses</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </label>
+        </div>
+
+        {err && !modal && <div className="alert">{err}</div>}
+        {msg && <div className="ok-banner">{msg}</div>}
+      </div>
+
+      <div className="panel tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Full Name</th>
+              <th>Username</th>
+              <th>Email</th>
+              <th>Phone</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((u) => {
+              const role = getUserRole(u);
+              const isProtected = u.is_initial_super_admin || u.id === callerId;
+              return (
+                <tr key={u.id}>
+                  <td>
+                    <strong>{u.full_name}</strong>
+                    {u.is_initial_super_admin && <span className="emp-code-badge" style={{ marginLeft: 6 }}>Initial SA</span>}
+                  </td>
+                  <td><code>{u.username}</code></td>
+                  <td>{u.email || '-'}</td>
+                  <td>{u.phone || '-'}</td>
+                  <td><span className="tag future-pill">{role?.name || 'Unassigned'}</span></td>
+                  <td>
+                    <span className={`tag ${u.status === 'active' ? 'present' : 'absent'}`}>
+                      {u.status === 'active' ? 'Active' : 'Inactive'}
+                    </span>
+                  </td>
+                  <td className="actions">
+                    <div className="action-group">
+                      <button
+                        type="button"
+                        className="btn-sm btn-icon"
+                        onClick={() => { setErr(''); setModal({ mode: 'view', user: u }); }}
+                      >
+                        <EyeIcon size={14} /> View
+                      </button>
+                      <button type="button" className="btn-sm btn-icon" onClick={() => openEdit(u)}>
+                        <EditIcon size={14} /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-sm btn-icon"
+                        onClick={() => { setErr(''); setResetPw({ password: '', confirm: '' }); setModal({ mode: 'reset', user: u }); }}
+                      >
+                        <KeyIcon size={14} /> Reset PW
+                      </button>
+                      {!isProtected && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-sm"
+                            disabled={busy}
+                            onClick={() => handleToggleStatus(u)}
+                          >
+                            {u.status === 'active' ? 'Deactivate' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-sm btn-icon danger"
+                            disabled={busy}
+                            onClick={() => handleDelete(u)}
+                          >
+                            <TrashIcon size={14} /> Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!filtered.length && (
+              <tr>
+                <td colSpan="7" className="empty">No users match your filters.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Create / Edit Modal */}
+      {(modal?.mode === 'create' || modal?.mode === 'edit') && (
+        <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setModal(null)}>
+          <div className="dialog">
+            <div className="modal-head">
+              <h3>{modal.mode === 'create' ? 'Create New User' : `Edit User: ${modal.user.username}`}</h3>
+              <button type="button" className="icon-close" onClick={() => setModal(null)}>
+                <CloseIcon size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateOrEdit}>
+              <div className="form">
+                <label>
+                  Full Name *
+                  <input value={form.full_name} onChange={(e) => setForm((p) => ({ ...p, full_name: e.target.value }))} />
+                </label>
+                <label>
+                  Username *
+                  <input
+                    value={form.username}
+                    disabled={modal.mode === 'edit'}
+                    onChange={(e) => setForm((p) => ({ ...p, username: e.target.value }))}
+                    placeholder="lowercase e.g. john.doe"
+                  />
+                </label>
+                {modal.mode === 'create' && (
+                  <>
+                    <label>
+                      Password *
+                      <input
+                        type="password"
+                        value={form.password}
+                        onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
+                      />
+                    </label>
+                    <label>
+                      Confirm Password *
+                      <input
+                        type="password"
+                        value={form.confirm_password}
+                        onChange={(e) => setForm((p) => ({ ...p, confirm_password: e.target.value }))}
+                      />
+                    </label>
+                  </>
+                )}
+                <label>
+                  Email (optional)
+                  <input type="email" value={form.email} onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))} />
+                </label>
+                <label>
+                  Phone Number (optional)
+                  <input type="tel" value={form.phone} onChange={(e) => setForm((p) => ({ ...p, phone: e.target.value }))} />
+                </label>
+                <label>
+                  Select Role *
+                  <select
+                    value={form.role_id}
+                    disabled={modal.user?.is_initial_super_admin}
+                    onChange={(e) => setForm((p) => ({ ...p, role_id: e.target.value }))}
+                  >
+                    <option value="">Choose role</option>
+                    {selectableRoles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  Account Status *
+                  <select
+                    value={form.status}
+                    disabled={modal.user?.is_initial_super_admin || modal.user?.id === callerId}
+                    onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </label>
+              </div>
+              {err && <div className="alert">{err}</div>}
+              <div className="row-end">
+                <button type="button" onClick={() => setModal(null)}>Cancel</button>
+                <button type="submit" className="primary" disabled={busy}>
+                  {busy ? 'Saving...' : modal.mode === 'create' ? 'Create User' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* View User Modal */}
+      {modal?.mode === 'view' && (
+        <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setModal(null)}>
+          <div className="dialog" style={{ maxWidth: 560 }}>
+            <div className="modal-head">
+              <h3>User Details</h3>
+              <button type="button" className="icon-close" onClick={() => setModal(null)}>
+                <CloseIcon size={18} />
+              </button>
+            </div>
+            <div className="detail-grid">
+              <div className="detail-item"><span>Full Name</span><strong>{modal.user.full_name}</strong></div>
+              <div className="detail-item"><span>Username</span><strong>{modal.user.username}</strong></div>
+              <div className="detail-item"><span>Role</span><strong>{getUserRole(modal.user)?.name || '-'}</strong></div>
+              <div className="detail-item"><span>Status</span><strong>{modal.user.status}</strong></div>
+              <div className="detail-item"><span>Email</span><strong>{modal.user.email || '-'}</strong></div>
+              <div className="detail-item"><span>Phone</span><strong>{modal.user.phone || '-'}</strong></div>
+              <div className="detail-item full">
+                <span>Created At</span>
+                <strong>{new Date(modal.user.created_at).toLocaleString()}</strong>
+              </div>
+            </div>
+            <div className="row-end">
+              <button type="button" onClick={() => setModal(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {modal?.mode === 'reset' && (
+        <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setModal(null)}>
+          <div className="dialog" style={{ maxWidth: 440 }}>
+            <div className="modal-head">
+              <h3>Reset Password — {modal.user.username}</h3>
+              <button type="button" className="icon-close" onClick={() => setModal(null)}>
+                <CloseIcon size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleResetPassword} className="form" style={{ gridTemplateColumns: '1fr' }}>
+              <label>
+                New Password (min 6 chars)
+                <input
+                  type="password"
+                  value={resetPw.password}
+                  onChange={(e) => setResetPw((p) => ({ ...p, password: e.target.value }))}
+                />
+              </label>
+              <label>
+                Confirm New Password
+                <input
+                  type="password"
+                  value={resetPw.confirm}
+                  onChange={(e) => setResetPw((p) => ({ ...p, confirm: e.target.value }))}
+                />
+              </label>
+              {err && <div className="alert">{err}</div>}
+              <div className="row-end">
+                <button type="button" onClick={() => setModal(null)}>Cancel</button>
+                <button type="submit" className="primary" disabled={busy}>
+                  {busy ? 'Resetting...' : 'Reset Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
