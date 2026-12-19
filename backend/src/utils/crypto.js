@@ -16,6 +16,12 @@ export function hashPassword(password) {
   return `${salt}:${derived}`;
 }
 
+export function safeEqual(a, b) {
+  const bufA = crypto.createHash('sha256').update(String(a ?? ''), 'utf8').digest();
+  const bufB = crypto.createHash('sha256').update(String(b ?? ''), 'utf8').digest();
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function verifyPassword(password, storedHash) {
   if (!storedHash || !storedHash.includes(':')) return false;
   const [salt, keyHex] = storedHash.split(':');

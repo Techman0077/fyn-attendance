@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { CONFIG, normalizeOrigin } from './config.js';
 import { initDatabase } from './db/connection.js';
-import authRoutes from './routes/auth.js';
+import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
 import settingsRoutes from './routes/settings.js';
@@ -11,6 +11,7 @@ import usersRoutes from './routes/users.js';
 import logsRoutes from './routes/logs.js';
 
 initDatabase();
+initSuperAdminFromEnv();
 
 const app = express();
 
@@ -55,4 +56,5 @@ app.use((err, req, res, next) => {
 
 app.listen(CONFIG.port, () => {
   console.log(`Attendance Backend running on http://localhost:${CONFIG.port}`);
+  console.log(`[CORS] Allowed origins: ${CONFIG.allowedOrigins.join(', ')}`);
 });
