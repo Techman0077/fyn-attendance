@@ -361,61 +361,119 @@ const DEFAULT_SYSTEM_CONFIG = {
   enableActivityLogs: true,
 };
 
-export function seedDefaults(db) {
-  const insPerm = db.prepare(`
-    INSERT INTO permissions (id, key, module, action, label, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      module = excluded.module,
-      action = excluded.action,
-      label = excluded.label,
-      sort_order = excluded.sort_order
-  `);
-  for (const p of PERMISSIONS) insPerm.run(...p);
+export async function seedDefaults(db) {
+  const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
 
-  const permIdByKey = new Map(
-    db.prepare('SELECT id, key FROM permissions').all().map((r) => [r.key, r.id])
-  );
+  const permCol = db.collection('permissions');
+  if (PERMISSIONS.length) {
+    await permCol.bulkWrite(
+      PERMISSIONS.map(([id, key, moduleName, action, label, sort_order]) => ({
+        updateOne: {
+          filter: { key },
+          update: {
+            $set: { module: moduleName, action, label, sort_order },
+            $setOnInsert: { id, key },
+          },
+          upsert: true,
+        },
+      }))
+    );
+  }
 
-  const insRole = db.prepare(`
-    INSERT INTO roles (id, name, slug, description, is_system, is_super_admin)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(slug) DO NOTHING
-  `);
-  const insRP = db.prepare(`
-    INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)
-  `);
+  const allPerms = await permCol.find({}, { projection: { _id: 0, id: 1, key: 1 } }).toArray();
+  const permIdByKey = new Map(allPerms.map((r) => [r.key, r.id]));
+
+  const rolesCol = db.collection('roles');
+  if (ROLES.length) {
+    await rolesCol.bulkWrite(
+      ROLES.map((r) => ({
+        updateOne: {
+          filter: { slug: r.slug },
+          update: {
+            $setOnInsert: {
+              id: r.id,
+              name: r.name,
+              slug: r.slug,
+              description: r.description,
+              is_system: r.is_system,
+              is_super_admin: r.is_super_admin,
+              created_at: nowStr,
+              updated_at: nowStr,
+            },
+          },
+          upsert: true,
+        },
+      }))
+    );
+  }
+
+  const rpCol = db.collection('role_permissions');
+  const existingRoles = await rolesCol.find({}, { projection: { _id: 0, id: 1, slug: 1, is_super_admin: 1 } }).toArray();
+  const roleBySlug = new Map(existingRoles.map((r) => [r.slug, r]));
+  const rpOps = [];
 
   for (const r of ROLES) {
-    insRole.run(r.id, r.name, r.slug, r.description, r.is_system, r.is_super_admin);
-    const dbRole = db.prepare('SELECT id, is_super_admin FROM roles WHERE slug = ?').get(r.slug);
-    if (dbRole) {
-      const rpCount = db.prepare('SELECT COUNT(*) AS c FROM role_permissions WHERE role_id = ?').get(dbRole.id).c;
-      if (rpCount === 0 || dbRole.is_super_admin === 1) {
-        for (const k of r.perms) {
-          const pid = permIdByKey.get(k);
-          if (pid) insRP.run(dbRole.id, pid);
+    const dbRole = roleBySlug.get(r.slug);
+    if (!dbRole) continue;
+    const rpCount = await rpCol.countDocuments({ role_id: dbRole.id });
+    if (rpCount === 0 || dbRole.is_super_admin === 1 || dbRole.is_super_admin === true) {
+      for (const k of r.perms) {
+        const pid = permIdByKey.get(k);
+        if (pid) {
+          rpOps.push({
+            updateOne: {
+              filter: { role_id: dbRole.id, permission_id: pid },
+              update: { $setOnInsert: { role_id: dbRole.id, permission_id: pid } },
+              upsert: true,
+            },
+          });
         }
       }
     }
   }
-
-  const insTheme = db.prepare(`
-    INSERT OR IGNORE INTO themes (id, name, style_type, is_preset, config)
-    VALUES (?, ?, ?, 1, ?)
-  `);
-  for (const t of PRESET_THEMES) {
-    insTheme.run(t.id, t.name, t.style_type, JSON.stringify(t.config));
+  if (rpOps.length) {
+    await rpCol.bulkWrite(rpOps);
   }
 
-  db.prepare(`
-    INSERT OR IGNORE INTO app_settings (id, branding, colors, login_config, menu_config, system_config, active_theme_id)
-    VALUES ('global', ?, ?, ?, ?, ?, 'theme_corporate')
-  `).run(
-    JSON.stringify(DEFAULT_BRANDING),
-    JSON.stringify(DEFAULT_COLORS),
-    JSON.stringify(DEFAULT_LOGIN_CONFIG),
-    JSON.stringify(DEFAULT_MENU_CONFIG),
-    JSON.stringify(DEFAULT_SYSTEM_CONFIG)
+  const themesCol = db.collection('themes');
+  if (PRESET_THEMES.length) {
+    await themesCol.bulkWrite(
+      PRESET_THEMES.map((t) => ({
+        updateOne: {
+          filter: { id: t.id },
+          update: {
+            $setOnInsert: {
+              id: t.id,
+              name: t.name,
+              style_type: t.style_type,
+              is_preset: 1,
+              config: t.config,
+              created_by: null,
+              created_at: nowStr,
+              updated_at: nowStr,
+            },
+          },
+          upsert: true,
+        },
+      }))
+    );
+  }
+
+  await db.collection('app_settings').updateOne(
+    { id: 'global' },
+    {
+      $setOnInsert: {
+        id: 'global',
+        branding: DEFAULT_BRANDING,
+        colors: DEFAULT_COLORS,
+        login_config: DEFAULT_LOGIN_CONFIG,
+        menu_config: DEFAULT_MENU_CONFIG,
+        system_config: DEFAULT_SYSTEM_CONFIG,
+        active_theme_id: 'theme_corporate',
+        updated_at: nowStr,
+        updated_by: null,
+      },
+    },
+    { upsert: true }
   );
 }

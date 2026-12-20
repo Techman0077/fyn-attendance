@@ -29,15 +29,18 @@ const allowedOrigins = Array.from(
   new Set([...DEFAULT_ALLOWED_ORIGINS.map(normalizeOrigin), ...envOrigins])
 );
 
+const rawDbTarget = String(process.env.MONGODB_URI || process.env.DB_PATH || '').trim();
+const isMongoUri = /^mongodb(\+srv)?:\/\//i.test(rawDbTarget);
+
 export const CONFIG = {
   port: Number(process.env.PORT || 5000),
   clientOrigin: allowedOrigins.join(','),
   allowedOrigins,
   jwtSecret: process.env.JWT_SECRET || 'ams-dev-secret-change-in-production',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
-  dbPath: path.resolve(BACKEND_ROOT, process.env.DB_PATH || './data/attendance.db'),
+  mongoUri: isMongoUri ? rawDbTarget : '',
+  mongoDbName: String(process.env.MONGODB_DB_NAME || 'fyn-attendance').trim() || 'fyn-attendance',
   uploadsDir: path.join(BACKEND_ROOT, 'data', 'uploads'),
 };
 
-fs.mkdirSync(path.dirname(CONFIG.dbPath), { recursive: true });
 fs.mkdirSync(CONFIG.uploadsDir, { recursive: true });

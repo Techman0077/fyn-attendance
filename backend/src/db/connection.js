@@ -1,16 +1,113 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { MongoClient } from 'mongodb';
 import { CONFIG } from '../config.js';
 import { seedDefaults } from './seedDefaults.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+let client = null;
+let database = null;
 
-export const db = new DatabaseSync(CONFIG.dbPath);
+export function nowSqlDateTime() {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
 
-export function initDatabase() {
-  db.exec(schemaSql);
-  seedDefaults(db);
+export function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function parseJsonField(value, fallback) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === 'object') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+export function getDb() {
+  if (!database) {
+    throw new Error('MongoDB is not initialized yet. Call initDatabase() first.');
+  }
+  return database;
+}
+
+export function col(name) {
+  return getDb().collection(name);
+}
+
+async function ensureIndexes(db) {
+  await Promise.all([
+    db.collection('users').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { username: 1 }, unique: true },
+      { key: { status: 1 } },
+    ]),
+    db.collection('roles').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { slug: 1 }, unique: true },
+      { key: { name: 1 }, unique: true },
+    ]),
+    db.collection('permissions').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { key: 1 }, unique: true },
+      { key: { module: 1, sort_order: 1 } },
+    ]),
+    db.collection('role_permissions').createIndexes([
+      { key: { role_id: 1, permission_id: 1 }, unique: true },
+    ]),
+    db.collection('user_roles').createIndexes([
+      { key: { user_id: 1, role_id: 1 }, unique: true },
+      { key: { role_id: 1 } },
+    ]),
+    db.collection('themes').createIndexes([
+      { key: { id: 1 }, unique: true },
+    ]),
+    db.collection('app_settings').createIndexes([
+      { key: { id: 1 }, unique: true },
+    ]),
+    db.collection('activity_logs').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { created_at: -1 } },
+      { key: { module: 1 } },
+      { key: { username: 1 } },
+    ]),
+    db.collection('employees').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { code: 1 }, unique: true },
+      { key: { created_at: 1 } },
+    ]),
+    db.collection('attendance').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { emp_id: 1, date: 1 }, unique: true },
+      { key: { date: -1 } },
+    ]),
+  ]);
+}
+
+export async function initDatabase() {
+  if (database) return database;
+  if (!CONFIG.mongoUri) {
+    throw new Error(
+      'Missing MongoDB connection URI. Set MONGODB_URI (or DB_PATH with a mongodb:// or mongodb+srv:// URI) in environment variables.'
+    );
+  }
+
+  client = new MongoClient(CONFIG.mongoUri, {
+    serverSelectionTimeoutMS: 10000,
+  });
+  await client.connect();
+  database = client.db(CONFIG.mongoDbName);
+  await database.command({ ping: 1 });
+  console.log(`[DB] Connected to MongoDB database: ${CONFIG.mongoDbName}`);
+
+  await ensureIndexes(database);
+  await seedDefaults(database);
+  return database;
+}
+
+export async function closeDatabase() {
+  if (client) {
+    await client.close();
+    client = null;
+    database = null;
+  }
 }

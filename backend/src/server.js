@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { CONFIG, normalizeOrigin } from './config.js';
-import { initDatabase } from './db/connection.js';
+import { closeDatabase, initDatabase } from './db/connection.js';
 import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
@@ -9,9 +9,6 @@ import settingsRoutes from './routes/settings.js';
 import rolesRoutes from './routes/roles.js';
 import usersRoutes from './routes/users.js';
 import logsRoutes from './routes/logs.js';
-
-initDatabase();
-initSuperAdminFromEnv();
 
 const app = express();
 
@@ -38,7 +35,7 @@ app.use(express.json({ limit: '15mb' }));
 app.use('/uploads', express.static(CONFIG.uploadsDir));
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'attendance-system-backend' });
+  res.json({ ok: true, service: 'attendance-system-backend', database: CONFIG.mongoDbName });
 });
 
 app.use('/api/auth', authRoutes);
@@ -54,7 +51,25 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: err?.message || 'Internal server error' });
 });
 
-app.listen(CONFIG.port, () => {
-  console.log(`Attendance Backend running on http://localhost:${CONFIG.port}`);
-  console.log(`[CORS] Allowed origins: ${CONFIG.allowedOrigins.join(', ')}`);
+async function start() {
+  await initDatabase();
+  await initSuperAdminFromEnv();
+
+  const server = app.listen(CONFIG.port, () => {
+    console.log(`Attendance Backend running on http://localhost:${CONFIG.port}`);
+    console.log(`[CORS] Allowed origins: ${CONFIG.allowedOrigins.join(', ')}`);
+  });
+
+  const shutdown = async () => {
+    server.close();
+    await closeDatabase();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+start().catch((err) => {
+  console.error('[Startup Failed]', err.message);
+  process.exit(1);
 });

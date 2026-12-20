@@ -1,35 +1,40 @@
-import { db } from '../db/connection.js';
+import { col } from '../db/connection.js';
 import { verifyToken } from '../utils/crypto.js';
 
-export function buildUserAccess(userId) {
-  const user = db.prepare(`
-    SELECT id, username, full_name, email, phone, status, is_super_admin, is_initial_super_admin, created_at
-    FROM users
-    WHERE id = ?
-  `).get(userId);
+export async function buildUserAccess(userId) {
+  const user = await col('users').findOne(
+    { id: userId },
+    { projection: { _id: 0, password_hash: 0 } }
+  );
 
   if (!user) return null;
 
-  const role = db.prepare(`
-    SELECT r.id, r.name, r.slug, r.is_super_admin
-    FROM user_roles ur
-    JOIN roles r ON r.id = ur.role_id
-    WHERE ur.user_id = ?
-    LIMIT 1
-  `).get(userId);
+  const userRole = await col('user_roles').findOne({ user_id: userId }, { projection: { _id: 0 } });
+  const role = userRole
+    ? await col('roles').findOne({ id: userRole.role_id }, { projection: { _id: 0 } })
+    : null;
 
-  const isSuperAdmin = user.is_super_admin === 1 || role?.is_super_admin === 1;
+  const isSuperAdmin =
+    user.is_super_admin === 1 ||
+    user.is_super_admin === true ||
+    role?.is_super_admin === 1 ||
+    role?.is_super_admin === true;
 
   let permissions = [];
   if (isSuperAdmin) {
-    permissions = db.prepare('SELECT key FROM permissions').all().map((p) => p.key);
+    const perms = await col('permissions').find({}, { projection: { _id: 0, key: 1 } }).toArray();
+    permissions = perms.map((p) => p.key);
   } else if (role) {
-    permissions = db.prepare(`
-      SELECT p.key
-      FROM role_permissions rp
-      JOIN permissions p ON p.id = rp.permission_id
-      WHERE rp.role_id = ?
-    `).all(role.id).map((p) => p.key);
+    const rpRows = await col('role_permissions')
+      .find({ role_id: role.id }, { projection: { _id: 0, permission_id: 1 } })
+      .toArray();
+    const permIds = rpRows.map((r) => r.permission_id);
+    if (permIds.length) {
+      const perms = await col('permissions')
+        .find({ id: { $in: permIds } }, { projection: { _id: 0, key: 1 } })
+        .toArray();
+      permissions = perms.map((p) => p.key);
+    }
   }
 
   return {
@@ -37,8 +42,8 @@ export function buildUserAccess(userId) {
       id: user.id,
       username: user.username,
       full_name: user.full_name,
-      email: user.email,
-      phone: user.phone,
+      email: user.email || '',
+      phone: user.phone || '',
       status: user.status,
       is_super_admin: Boolean(user.is_super_admin),
       is_initial_super_admin: Boolean(user.is_initial_super_admin),
@@ -56,15 +61,21 @@ export function buildUserAccess(userId) {
   };
 }
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
   const token = authHeader.slice(7).trim();
+  let decoded;
   try {
-    const decoded = verifyToken(token);
-    const access = buildUserAccess(decoded.sub);
+    decoded = verifyToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
+  }
+
+  try {
+    const access = await buildUserAccess(decoded.sub);
     if (!access || access.profile.status !== 'active') {
       return res.status(403).json({ error: 'Account is inactive or no longer exists.' });
     }
@@ -72,8 +83,8 @@ export function requireAuth(req, res, next) {
     req.user = access.profile;
     req.permSet = new Set(access.permissions);
     next();
-  } catch {
-    return res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
+  } catch (err) {
+    next(err);
   }
 }
 

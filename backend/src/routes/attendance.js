@@ -1,6 +1,7 @@
 import { Router } from 'express';
-import { db } from '../db/connection.js';
+import { col, nowSqlDateTime } from '../db/connection.js';
 import { requireAnyPerm, requireAuth, requirePerm } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { shortId } from '../utils/crypto.js';
 
@@ -27,108 +28,140 @@ router.get(
   '/',
   requireAuth,
   requireAnyPerm(['attendance.view', 'calendar.view', 'reports.view', 'dashboard.view']),
-  (req, res) => {
-    const rows = db.prepare('SELECT * FROM attendance ORDER BY date DESC').all();
+  asyncHandler(async (req, res) => {
+    const rows = await col('attendance')
+      .find({}, { projection: { _id: 0 } })
+      .sort({ date: -1 })
+      .toArray();
     res.json({ attendance: rows.map(mapAtt) });
-  }
+  })
 );
 
-router.post('/batch', requireAuth, requireAnyPerm(['attendance.add', 'attendance.edit']), (req, res) => {
-  const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
-  if (!entries.length) return res.status(400).json({ error: 'No attendance entries supplied.' });
+router.post(
+  '/batch',
+  requireAuth,
+  requireAnyPerm(['attendance.add', 'attendance.edit']),
+  asyncHandler(async (req, res) => {
+    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    if (!entries.length) return res.status(400).json({ error: 'No attendance entries supplied.' });
 
-  const today = todayStr();
-  const isSuper = req.access.is_super_admin;
-  const canAdd = isSuper || req.permSet.has('attendance.add');
-  const canEdit = isSuper || req.permSet.has('attendance.edit');
-  const canPrev = isSuper || req.permSet.has('attendance.previous_date');
+    const today = todayStr();
+    const isSuper = req.access.is_super_admin;
+    const canAdd = isSuper || req.permSet.has('attendance.add');
+    const canEdit = isSuper || req.permSet.has('attendance.edit');
+    const canPrev = isSuper || req.permSet.has('attendance.previous_date');
 
-  const checkExisting = db.prepare('SELECT id FROM attendance WHERE emp_id = ? AND date = ?');
-  const upsertStmt = db.prepare(`
-    INSERT INTO attendance (id, emp_id, date, status, in_time, out_time, marked_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(emp_id, date) DO UPDATE SET
-      status = excluded.status,
-      in_time = excluded.in_time,
-      out_time = excluded.out_time,
-      marked_by = excluded.marked_by,
-      updated_at = datetime('now')
-  `);
+    const attCol = col('attendance');
+    const existingMap = new Map();
 
-  for (const item of entries) {
-    if (!item.empId || !item.date || !item.status) {
-      return res.status(400).json({ error: 'empId, date, and status are required for each entry.' });
-    }
-    if (item.date < today && !canPrev) {
-      return res.status(403).json({ error: 'Permission denied: Previous Date Attendance access required.' });
-    }
-    const existing = checkExisting.get(item.empId, item.date);
-    if (existing && !canEdit) {
-      return res.status(403).json({ error: 'Permission denied: attendance.edit required.' });
-    }
-    if (!existing && !canAdd) {
-      return res.status(403).json({ error: 'Permission denied: attendance.add required.' });
-    }
-  }
-
-  const savedIds = [];
-  db.exec('BEGIN');
-  try {
     for (const item of entries) {
-      const existing = checkExisting.get(item.empId, item.date);
+      if (!item.empId || !item.date || !item.status) {
+        return res.status(400).json({ error: 'empId, date, and status are required for each entry.' });
+      }
+      if (item.date < today && !canPrev) {
+        return res.status(403).json({ error: 'Permission denied: Previous Date Attendance access required.' });
+      }
+      const existing = await attCol.findOne(
+        { emp_id: item.empId, date: item.date },
+        { projection: { _id: 0, id: 1 } }
+      );
+      existingMap.set(`${item.empId}::${item.date}`, existing);
+      if (existing && !canEdit) {
+        return res.status(403).json({ error: 'Permission denied: attendance.edit required.' });
+      }
+      if (!existing && !canAdd) {
+        return res.status(403).json({ error: 'Permission denied: attendance.add required.' });
+      }
+    }
+
+    const now = nowSqlDateTime();
+    const savedIds = [];
+    for (const item of entries) {
+      const existing = existingMap.get(`${item.empId}::${item.date}`);
       const id = existing?.id || item.id || shortId();
       const inTime = item.status === 'Present' ? String(item.inTime || '') : '';
       const outTime = item.status === 'Present' ? String(item.outTime || '') : '';
-      upsertStmt.run(id, item.empId, item.date, item.status, inTime, outTime, req.user.id);
+      await attCol.updateOne(
+        { emp_id: item.empId, date: item.date },
+        {
+          $set: {
+            status: item.status,
+            in_time: inTime,
+            out_time: outTime,
+            marked_by: req.user.id,
+            updated_at: now,
+          },
+          $setOnInsert: {
+            id,
+            emp_id: item.empId,
+            date: item.date,
+            created_at: now,
+          },
+        },
+        { upsert: true }
+      );
       savedIds.push(id);
     }
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    return res.status(400).json({ error: err.message || 'Failed to save attendance.' });
-  }
 
-  const saved = savedIds.map((id) => mapAtt(db.prepare('SELECT * FROM attendance WHERE id = ?').get(id)));
-  logActivity({
-    userId: req.user.id,
-    username: req.user.username,
-    action: 'Attendance Saved',
-    module: 'Attendance',
-    details: { count: saved.length, dates: [...new Set(saved.map((r) => r.date))] },
-  });
+    const savedRows = await attCol
+      .find({ id: { $in: savedIds } }, { projection: { _id: 0 } })
+      .toArray();
+    const saved = savedRows.map(mapAtt);
 
-  res.json({ attendance: saved });
-});
+    await logActivity({
+      userId: req.user.id,
+      username: req.user.username,
+      action: 'Attendance Saved',
+      module: 'Attendance',
+      details: { count: saved.length, dates: [...new Set(saved.map((r) => r.date))] },
+    });
 
-router.delete('/by-emp-date', requireAuth, requirePerm('attendance.delete'), (req, res) => {
-  const empId = String(req.query.empId || '');
-  const date = String(req.query.date || '');
-  if (!empId || !date) return res.status(400).json({ error: 'empId and date are required.' });
+    res.json({ attendance: saved });
+  })
+);
 
-  db.prepare('DELETE FROM attendance WHERE emp_id = ? AND date = ?').run(empId, date);
-  logActivity({
-    userId: req.user.id,
-    username: req.user.username,
-    action: 'Attendance Cleared',
-    module: 'Attendance',
-    details: { empId, date },
-  });
-  res.json({ ok: true });
-});
+router.delete(
+  '/by-emp-date',
+  requireAuth,
+  requirePerm('attendance.delete'),
+  asyncHandler(async (req, res) => {
+    const empId = String(req.query.empId || '');
+    const date = String(req.query.date || '');
+    if (!empId || !date) return res.status(400).json({ error: 'empId and date are required.' });
 
-router.delete('/:id', requireAuth, requirePerm('attendance.delete'), (req, res) => {
-  const existing = db.prepare('SELECT emp_id, date FROM attendance WHERE id = ?').get(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'Attendance record not found.' });
+    await col('attendance').deleteOne({ emp_id: empId, date });
+    await logActivity({
+      userId: req.user.id,
+      username: req.user.username,
+      action: 'Attendance Cleared',
+      module: 'Attendance',
+      details: { empId, date },
+    });
+    res.json({ ok: true });
+  })
+);
 
-  db.prepare('DELETE FROM attendance WHERE id = ?').run(req.params.id);
-  logActivity({
-    userId: req.user.id,
-    username: req.user.username,
-    action: 'Attendance Deleted',
-    module: 'Attendance',
-    details: { empId: existing.emp_id, date: existing.date },
-  });
-  res.json({ ok: true });
-});
+router.delete(
+  '/:id',
+  requireAuth,
+  requirePerm('attendance.delete'),
+  asyncHandler(async (req, res) => {
+    const existing = await col('attendance').findOne(
+      { id: req.params.id },
+      { projection: { _id: 0, emp_id: 1, date: 1 } }
+    );
+    if (!existing) return res.status(404).json({ error: 'Attendance record not found.' });
+
+    await col('attendance').deleteOne({ id: req.params.id });
+    await logActivity({
+      userId: req.user.id,
+      username: req.user.username,
+      action: 'Attendance Deleted',
+      module: 'Attendance',
+      details: { empId: existing.emp_id, date: existing.date },
+    });
+    res.json({ ok: true });
+  })
+);
 
 export default router;
