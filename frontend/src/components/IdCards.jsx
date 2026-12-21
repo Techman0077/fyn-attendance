@@ -7,7 +7,7 @@ import { DownloadIcon, PrintIcon } from './Icons.jsx';
 
 export function IdCard({ e, co }) {
   const c = co?.color || '#1d4ed8';
-  const namePt = fitSingleLinePt(e.name, 78, 11.5, 5.5);
+  const namePt = fitSingleLinePt(e.name, 46, 10.2, 6.8);
 
   return (
     <div className="idcard">
@@ -21,19 +21,32 @@ export function IdCard({ e, co }) {
         </div>
       </div>
 
-      <div className="id-photo" style={{ borderColor: c }}>
-        {e.photo ? <img src={e.photo} alt={e.name} /> : <span className="id-photo-ph">NO PHOTO</span>}
-      </div>
-
-      <div className="id-name" style={{ fontSize: `${namePt}pt` }} title={e.name}>
-        {e.name}
+      <div className="id-hero">
+        <div className="id-photo" style={{ borderColor: c }}>
+          {e.photo ? <img src={e.photo} alt={e.name} /> : <span className="id-photo-ph">NO PHOTO</span>}
+        </div>
+        <div className="id-identity">
+          <div className="id-name" style={{ fontSize: `${namePt}pt` }} title={e.name}>
+            {e.name || 'Employee Name'}
+          </div>
+          <div className="id-code-chip" style={{ color: c, borderColor: c }}>
+            {e.code || '-'}
+          </div>
+          <div className="id-role" title={e.designation}>
+            {e.designation || '-'}
+          </div>
+          {e.site && (
+            <div className="id-site-line" title={e.site}>
+              {e.site}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="id-divider" />
 
       <dl className="id-details">
         <dt>Employee ID</dt><dd>{e.code || '-'}</dd>
-        <dt>Designation</dt><dd>{e.designation || '-'}</dd>
         <dt>Client Site</dt><dd>{e.site || '-'}</dd>
         <dt>Contact No.</dt><dd>{e.contact || '-'}</dd>
         <dt>Emergency No.</dt><dd>{e.emergency || '-'}</dd>

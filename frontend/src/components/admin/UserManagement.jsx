@@ -10,6 +10,7 @@ const emptyForm = {
   email: '',
   phone: '',
   assigned_site: '',
+  auto_allocate_site: true,
   role_id: '',
   status: 'active',
 };
@@ -31,13 +32,21 @@ export default function UserManagement({ users, roles, employees = [], access, o
   const getUserRole = (u) => u.user_roles?.[0]?.roles || null;
 
   const availableSites = Array.from(
-    new Set(
+    new Map(
       [
         ...employees.map((e) => String(e.site || '').trim()),
         ...users.map((u) => String(u.assigned_site || '').trim()),
-      ].filter(Boolean)
-    )
+      ]
+        .filter(Boolean)
+        .map((s) => [s.toLowerCase(), s])
+    ).values()
   ).sort((a, b) => a.localeCompare(b));
+
+  const siteEmpCount = (siteName) => {
+    const key = String(siteName || '').trim().toLowerCase();
+    if (!key) return 0;
+    return employees.filter((e) => String(e.site || '').trim().toLowerCase() === key).length;
+  };
 
   const filtered = users.filter((u) => {
     const r = getUserRole(u);
@@ -68,6 +77,7 @@ export default function UserManagement({ users, roles, employees = [], access, o
       email: u.email || '',
       phone: u.phone || '',
       assigned_site: u.assigned_site || '',
+      auto_allocate_site: Boolean(u.assigned_site) && (u.allocated_count ?? 0) === 0,
       role_id: r?.id || '',
       status: u.status || 'active',
     });
@@ -93,7 +103,7 @@ export default function UserManagement({ users, roles, employees = [], access, o
     setBusy(true);
     try {
       if (modal.mode === 'create') {
-        await invokeAdminUsers({
+        const res = await invokeAdminUsers({
           action: 'create_user',
           full_name: form.full_name.trim(),
           username: form.username.trim().toLowerCase(),
@@ -101,22 +111,30 @@ export default function UserManagement({ users, roles, employees = [], access, o
           email: form.email.trim(),
           phone: form.phone.trim(),
           assigned_site: form.assigned_site.trim(),
+          auto_allocate_site: form.auto_allocate_site,
           role_id: form.role_id,
           status: form.status,
         });
-        setMsg(`User "${form.username.trim().toLowerCase()}" created successfully.`);
+        const allocText = form.assigned_site.trim() && form.auto_allocate_site
+          ? ` (${res?.allocated_count ?? 0} employee(s) allocated from "${form.assigned_site.trim()}")`
+          : '';
+        setMsg(`User "${form.username.trim().toLowerCase()}" created successfully${allocText}.`);
       } else {
-        await invokeAdminUsers({
+        const res = await invokeAdminUsers({
           action: 'update_user',
           user_id: modal.user.id,
           full_name: form.full_name.trim(),
           email: form.email.trim(),
           phone: form.phone.trim(),
           assigned_site: form.assigned_site.trim(),
+          auto_allocate_site: form.auto_allocate_site,
           role_id: form.role_id,
           status: form.status,
         });
-        setMsg(`User "${modal.user.username}" updated successfully.`);
+        const allocText = form.assigned_site.trim() && form.auto_allocate_site
+          ? ` (${res?.allocated_count ?? 0} employee(s) synced from "${form.assigned_site.trim()}")`
+          : '';
+        setMsg(`User "${modal.user.username}" updated successfully${allocText}.`);
       }
       setModal(null);
       await onReload();
@@ -373,14 +391,38 @@ export default function UserManagement({ users, roles, employees = [], access, o
                   Assigned Warehouse / Site
                   <input
                     list="fynsea-site-options"
-                    placeholder="e.g. Chennai Warehouse"
+                    placeholder="e.g. RUKMENDRA"
                     value={form.assigned_site}
-                    onChange={(e) => setForm((p) => ({ ...p, assigned_site: e.target.value }))}
+                    onChange={(e) => {
+                      const nextSite = e.target.value;
+                      const savedSite = String(modal?.user?.assigned_site || '').trim().toLowerCase();
+                      const changed = nextSite.trim().toLowerCase() !== savedSite;
+                      setForm((p) => ({
+                        ...p,
+                        assigned_site: nextSite,
+                        auto_allocate_site: modal?.mode === 'create' ? true : (changed ? true : p.auto_allocate_site),
+                      }));
+                    }}
                   />
                   <datalist id="fynsea-site-options">
                     {availableSites.map((s) => <option key={s} value={s} />)}
                   </datalist>
+                  {form.assigned_site.trim() && (
+                    <small className="muted">
+                      Matching employees in "{form.assigned_site.trim()}": <strong>{siteEmpCount(form.assigned_site)}</strong>
+                    </small>
+                  )}
                 </label>
+                {form.assigned_site.trim() && (
+                  <label className="perm-check-row full">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.auto_allocate_site)}
+                      onChange={(e) => setForm((p) => ({ ...p, auto_allocate_site: e.target.checked }))}
+                    />
+                    Automatically allocate all <strong>{siteEmpCount(form.assigned_site)}</strong> employee(s) from <strong>"{form.assigned_site.trim()}"</strong> to this user (replaces this user's previous allocation)
+                  </label>
+                )}
                 <label>
                   Select Role *
                   <select

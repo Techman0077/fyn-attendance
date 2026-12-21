@@ -62,6 +62,46 @@ async function listUsersWithRoles() {
   });
 }
 
+async function allocateEmployeesBySite({ userId, site, actorId, replaceExisting = true }) {
+  const cleanSite = String(site || '').trim();
+  if (!cleanSite) return 0;
+
+  const matchedEmps = await col('employees')
+    .find(
+      { site: { $regex: `^${escapeRegex(cleanSite)}$`, $options: 'i' } },
+      { projection: { _id: 0, id: 1 } }
+    )
+    .toArray();
+  const matchedIds = matchedEmps.map((e) => e.id);
+  const allocCol = col('user_employee_allocations');
+
+  if (replaceExisting) {
+    await allocCol.deleteMany({ user_id: userId });
+  }
+  if (!matchedIds.length) return 0;
+
+  const now = nowSqlDateTime();
+  await allocCol.bulkWrite(
+    matchedIds.map((empId) => ({
+      updateOne: {
+        filter: { user_id: userId, employee_id: empId },
+        update: {
+          $setOnInsert: {
+            id: uid(),
+            user_id: userId,
+            employee_id: empId,
+            allocated_by: actorId,
+            created_at: now,
+          },
+        },
+        upsert: true,
+      },
+    }))
+  );
+
+  return allocCol.countDocuments({ user_id: userId });
+}
+
 router.get(
   '/',
   requireAuth,
@@ -84,6 +124,7 @@ router.post(
     const phone = String(b.phone || '').trim();
     const assignedSite = String(b.assigned_site || '').trim();
     const roleId = String(b.role_id || '').trim();
+    const autoAllocateSite = Boolean(b.auto_allocate_site) && Boolean(assignedSite);
     const status = b.status === 'inactive' ? 'inactive' : 'active';
 
     if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
@@ -132,15 +173,25 @@ router.post(
       assigned_by: req.user.id,
     });
 
+    let allocatedCount = 0;
+    if (autoAllocateSite) {
+      allocatedCount = await allocateEmployeesBySite({
+        userId: id,
+        site: assignedSite,
+        actorId: req.user.id,
+        replaceExisting: true,
+      });
+    }
+
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
       action: 'User Created',
       module: 'User Management',
-      details: { target_username: username, role: role.name, status },
+      details: { target_username: username, role: role.name, status, assigned_site: assignedSite, allocated_count: allocatedCount },
     });
 
-    res.status(201).json({ ok: true, user_id: id });
+    res.status(201).json({ ok: true, user_id: id, allocated_count: allocatedCount });
   })
 );
 
@@ -166,6 +217,8 @@ router.put(
     const email = String(b.email || '').trim();
     const phone = String(b.phone || '').trim();
     const assignedSite = b.assigned_site !== undefined ? String(b.assigned_site || '').trim() : (target.assigned_site || '');
+    const siteChanged = assignedSite.toLowerCase() !== String(target.assigned_site || '').trim().toLowerCase();
+    const autoAllocateSite = Boolean(assignedSite) && (b.auto_allocate_site === true || (siteChanged && b.auto_allocate_site !== false));
     const status = b.status === 'inactive' ? 'inactive' : 'active';
     const roleId = String(b.role_id || '').trim();
 
@@ -218,15 +271,27 @@ router.put(
       }
     );
 
+    let allocatedCount;
+    if (autoAllocateSite) {
+      allocatedCount = await allocateEmployeesBySite({
+        userId,
+        site: assignedSite,
+        actorId: req.user.id,
+        replaceExisting: true,
+      });
+    } else {
+      allocatedCount = await col('user_employee_allocations').countDocuments({ user_id: userId });
+    }
+
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
       action: 'User Updated',
       module: 'User Management',
-      details: { target_username: target.username, status },
+      details: { target_username: target.username, status, assigned_site: assignedSite, allocated_count: allocatedCount },
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, allocated_count: allocatedCount });
   })
 );
 

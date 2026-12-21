@@ -6,6 +6,8 @@ import {
 } from '../../lib/api.js';
 import { CheckIcon, UsersIcon } from '../Icons.jsx';
 
+const normSite = (s) => String(s || '').trim().toLowerCase();
+
 export default function EmployeeAllocation({ onReload }) {
   const [data, setData] = useState({ allocations: [], users: [], employees: [], sites: [] });
   const [selectedUserId, setSelectedUserId] = useState('');
@@ -19,31 +21,36 @@ export default function EmployeeAllocation({ onReload }) {
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
-  const loadData = useCallback(async (preserveSelection = false) => {
+  const loadData = useCallback(async (preferredUserId = '') => {
     setLoading(true);
     setErr('');
     try {
       const res = await fetchAllocations();
       const users = res.users || [];
       const allocs = res.allocations || [];
+      const sites = res.sites || [];
       setData({
         allocations: allocs,
         users,
         employees: res.employees || [],
-        sites: res.sites || [],
+        sites,
       });
 
-      const targetId = selectedUserId && users.some((u) => u.id === selectedUserId)
-        ? selectedUserId
-        : (users.find((u) => !u.is_super_admin)?.id || users[0]?.id || '');
+      const currentId = preferredUserId || selectedUserId;
+      const targetUser = (currentId && users.find((u) => u.id === currentId))
+        || users.find((u) => !u.is_super_admin)
+        || users[0]
+        || null;
 
-      if (!selectedUserId || !users.some((u) => u.id === selectedUserId)) {
-        setSelectedUserId(targetId);
-      }
-
-      if (!preserveSelection && targetId) {
-        const assigned = allocs.filter((a) => a.user_id === targetId).map((a) => a.employee_id);
+      if (targetUser) {
+        setSelectedUserId(targetUser.id);
+        const assigned = allocs.filter((a) => a.user_id === targetUser.id).map((a) => a.employee_id);
         setSelectedEmpIds(new Set(assigned));
+        // Auto-filter to the user's assigned client site on initial load so other clients don't clutter the list
+        if (!preferredUserId && targetUser.assigned_site && !targetUser.is_super_admin) {
+          const matchedSite = sites.find((s) => normSite(s) === normSite(targetUser.assigned_site)) || targetUser.assigned_site;
+          setSiteFilter(matchedSite);
+        }
       }
     } catch (error) {
       setErr(error?.message || 'Could not load employee allocations.');
@@ -61,8 +68,16 @@ export default function EmployeeAllocation({ onReload }) {
     setSelectedUserId(userId);
     setErr('');
     setMsg('');
+    const targetUser = data.users.find((u) => u.id === userId);
     const assigned = data.allocations.filter((a) => a.user_id === userId).map((a) => a.employee_id);
     setSelectedEmpIds(new Set(assigned));
+    // Auto-filter employee table to the selected user's assigned client site (if set)
+    if (targetUser && targetUser.assigned_site && !targetUser.is_super_admin) {
+      const matchedSite = data.sites.find((s) => normSite(s) === normSite(targetUser.assigned_site)) || targetUser.assigned_site;
+      setSiteFilter(matchedSite);
+    } else {
+      setSiteFilter('');
+    }
   };
 
   const selectedUser = data.users.find((u) => u.id === selectedUserId) || null;
@@ -90,8 +105,9 @@ export default function EmployeeAllocation({ onReload }) {
 
   const filteredEmployees = useMemo(() => {
     const needle = q.trim().toLowerCase();
+    const filterKey = normSite(siteFilter);
     return data.employees.filter((e) => {
-      if (siteFilter && String(e.site || '').trim() !== siteFilter) return false;
+      if (filterKey && normSite(e.site) !== filterKey) return false;
       const owners = ownersByEmpId.get(e.id) || [];
       const isMine = currentAssignedForUser.has(e.id);
       const hasOthers = owners.some((o) => o.id !== selectedUserId);
@@ -126,10 +142,11 @@ export default function EmployeeAllocation({ onReload }) {
   };
 
   const selectBySite = (site) => {
-    if (!site) return;
+    const key = normSite(site);
+    if (!key) return;
     setSelectedEmpIds((prev) => {
       const next = new Set(prev);
-      data.employees.filter((e) => String(e.site || '').trim() === site).forEach((e) => next.add(e.id));
+      data.employees.filter((e) => normSite(e.site) === key).forEach((e) => next.add(e.id));
       return next;
     });
   };
@@ -155,7 +172,7 @@ export default function EmployeeAllocation({ onReload }) {
       const ids = [...selectedEmpIds];
       const res = await saveUserAllocations(selectedUser.id, ids);
       setMsg(`Saved allocation: ${res.allocated_count} employee(s) allocated to ${selectedUser.full_name} (${selectedUser.username}).`);
-      await loadData(false);
+      await loadData(selectedUser.id);
       await onReload?.();
     } catch (error) {
       setErr(error?.message || 'Failed to save employee allocation.');
@@ -189,7 +206,7 @@ export default function EmployeeAllocation({ onReload }) {
         site: selectedUser.assigned_site || '',
       });
       setMsg(`Transferred ${res.assigned_count} employee(s) exclusively to ${selectedUser.full_name}. Total allocated: ${res.allocated_count}.`);
-      await loadData(false);
+      await loadData(selectedUser.id);
       await onReload?.();
     } catch (error) {
       setErr(error?.message || 'Failed to transfer employees.');
@@ -210,7 +227,7 @@ export default function EmployeeAllocation({ onReload }) {
               Allocate specific employees to each user. Non-Super-Admin users can ONLY access their allocated employees across all APIs, dashboard, attendance, calendar, and reports.
             </p>
           </div>
-          <button type="button" className="btn-sm" onClick={() => loadData(false)} disabled={loading || busy}>
+          <button type="button" className="btn-sm" onClick={() => loadData(selectedUserId)} disabled={loading || busy}>
             {loading ? 'Loading...' : 'Refresh'}
           </button>
         </div>
@@ -330,18 +347,22 @@ export default function EmployeeAllocation({ onReload }) {
                 <button type="button" className="btn-sm" onClick={selectFiltered}>
                   Select Filtered ({filteredEmployees.length})
                 </button>
-                {siteFilter && (
-                  <button type="button" className="btn-sm primary-outline" onClick={() => selectBySite(siteFilter)}>
-                    Select All in {siteFilter}
-                  </button>
-                )}
-                {selectedUser.assigned_site && !siteFilter && (
+                {selectedUser.assigned_site && (
                   <button
                     type="button"
                     className="btn-sm primary-outline"
                     onClick={() => selectBySite(selectedUser.assigned_site)}
                   >
                     Select All in {selectedUser.assigned_site}
+                  </button>
+                )}
+                {siteFilter && (
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => setSiteFilter('')}
+                  >
+                    Show All Sites ({data.employees.length})
                   </button>
                 )}
                 <button type="button" className="btn-sm" onClick={deselectFiltered}>

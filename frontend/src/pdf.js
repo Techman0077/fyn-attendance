@@ -153,15 +153,15 @@ export async function idCardsPdf(emps, co) {
     doc.setTextColor(235, 242, 255);
     doc.text('EMPLOYEE IDENTITY CARD', 20.5, 16.2);
 
-    // Employee Photo (22.5 x 27 mm) with clean border (y: 21.5..48.5mm)
-    const px = 31.75;
-    const py = 21.5;
-    const pw = 22.5;
-    const ph = 27;
+    // Employee Photo on LEFT side (24 x 29 mm, y: 23.5..52.5mm)
+    const px = 5;
+    const py = 23.5;
+    const pw = 24;
+    const ph = 29;
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(...c);
-    doc.setLineWidth(0.9);
-    doc.rect(px - 0.6, py - 0.6, pw + 1.2, ph + 1.2, 'FD');
+    doc.setLineWidth(0.8);
+    doc.roundedRect(px - 0.5, py - 0.5, pw + 1, ph + 1, 1.4, 1.4, 'FD');
     if (empPhoto) {
       try {
         doc.addImage(empPhoto, fmt(empPhoto), px, py, pw, ph);
@@ -174,59 +174,101 @@ export async function idCardsPdf(emps, co) {
       doc.rect(px, py, pw, ph, 'F');
       doc.setTextColor(120, 128, 145);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7);
-      doc.text('NO PHOTO', 43, py + ph / 2 + 1, { align: 'center' });
+      doc.setFontSize(6.4);
+      doc.text('NO PHOTO', px + pw / 2, py + ph / 2 + 1, { align: 'center' });
     }
 
-    // Employee Name on a single straight line (y: 54mm)
+    // Right of Photo: Name, Employee ID badge, Designation & Site (x: 33..81mm)
+    const tx = 33;
+    const tw = 48;
+    let curY = 28.5;
+
     doc.setTextColor(20, 24, 40);
     doc.setFont('helvetica', 'bold');
-    const fittedName = fitSingleLineText(doc, e.name || 'Employee Name', 78, 11.5, 5.5);
-    doc.text(fittedName, 43, 54, { align: 'center' });
+    let nameFs = 10.2;
+    doc.setFontSize(nameFs);
+    let nameLines = doc.splitTextToSize(String(e.name || 'Employee Name').trim(), tw);
+    if (nameLines.length > 2) {
+      nameFs = 8.4;
+      doc.setFontSize(nameFs);
+      nameLines = doc.splitTextToSize(String(e.name || 'Employee Name').trim(), tw);
+    }
+    nameLines = nameLines.slice(0, 2);
+    doc.text(nameLines, tx, curY);
+    curY += nameLines.length === 1 ? 5.2 : 8.6;
 
-    // Subtle divider below name (never touches photo or name)
+    // Employee ID pill badge
+    const idLabel = String(e.code || '-').trim();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
+    const pillW = Math.min(tw, Math.max(14, doc.getTextWidth(idLabel) + 5));
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(...c);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(tx, curY - 3, pillW, 4.6, 2.2, 2.2, 'FD');
+    doc.setTextColor(...c);
+    doc.text(idLabel, tx + pillW / 2, curY + 0.1, { align: 'center' });
+    curY += 5.5;
+
+    // Designation
+    doc.setTextColor(51, 65, 85);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    const desigLines = doc.splitTextToSize(String(e.designation || '-').trim(), tw).slice(0, 2);
+    doc.text(desigLines, tx, curY);
+    curY += desigLines.length === 1 ? 4.2 : 7;
+
+    // Site line
+    if (e.site) {
+      doc.setTextColor(100, 116, 139);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.2);
+      const siteLine = fitSingleLineText(doc, String(e.site).trim(), tw, 6.2, 5.5);
+      doc.text(siteLine, tx, Math.min(curY, 51.5));
+    }
+
+    // Subtle divider below hero block (y: 56mm)
     doc.setDrawColor(224, 229, 238);
     doc.setLineWidth(0.3);
-    doc.line(7, 56.8, 79, 56.8);
+    doc.line(5, 56, 81, 56);
 
     // Employee Details (CTC is strictly excluded)
     const rows = [
       ['Employee ID', e.code],
-      ['Designation', e.designation],
       ['Client Site', e.site],
       ['Contact No.', e.contact],
       ['Emergency No.', e.emergency],
       ['Blood Group', e.blood, true],
     ];
     rows.forEach(([label, val, isBlood], idx) => {
-      const y = 61.2 + idx * 4.5;
+      const y = 62 + idx * 5.5;
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.2);
+      doc.setFontSize(6.4);
       doc.setTextColor(95, 103, 120);
-      doc.text(label, 6, y);
+      doc.text(label, 5, y);
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.1);
+      doc.setFontSize(7.2);
       if (isBlood) {
         doc.setTextColor(180, 35, 24);
       } else {
         doc.setTextColor(20, 24, 40);
       }
-      const line = fitSingleLineText(doc, val || '-', 49, 7.1, 5.5);
+      const line = fitSingleLineText(doc, val || '-', 50, 7.2, 5.5);
       doc.text(line, 31, y);
     });
 
-    // Full Address (up to 2 lines cleanly above footer)
-    const addrY = 61.2 + rows.length * 4.5;
+    // Full Address (up to 3 lines cleanly above footer at y=99mm)
+    const addrY = 62 + rows.length * 5.5;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.2);
+    doc.setFontSize(6.4);
     doc.setTextColor(95, 103, 120);
-    doc.text('Address', 6, addrY);
+    doc.text('Address', 5, addrY);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
     doc.setTextColor(20, 24, 40);
-    const addrLines = doc.splitTextToSize(String(e.address || '-'), 49).slice(0, 2);
+    const addrLines = doc.splitTextToSize(String(e.address || '-'), 50).slice(0, 3);
     doc.text(addrLines, 31, addrY);
 
     // Footer band with Company Address (99..110mm)
