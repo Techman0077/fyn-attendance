@@ -153,8 +153,8 @@ export async function idCardsPdf(emps, co) {
     doc.setTextColor(235, 242, 255);
     doc.text('EMPLOYEE IDENTITY CARD', 20.5, 16.2);
 
-    // Employee Photo on LEFT side (24 x 29 mm, y: 23.5..52.5mm)
-    const px = 5;
+    // Employee Photo on RIGHT side (24 x 29 mm, x: 57..81mm, y: 23.5..52.5mm)
+    const px = 57;
     const py = 23.5;
     const pw = 24;
     const ph = 29;
@@ -178,8 +178,8 @@ export async function idCardsPdf(emps, co) {
       doc.text('NO PHOTO', px + pw / 2, py + ph / 2 + 1, { align: 'center' });
     }
 
-    // Right of Photo: Name, Employee ID badge, Designation & Site (x: 33..81mm)
-    const tx = 33;
+    // Left of Photo: Name, Employee ID badge, Designation & Site (x: 5..53mm)
+    const tx = 5;
     const tw = 48;
     let curY = 28.5;
 

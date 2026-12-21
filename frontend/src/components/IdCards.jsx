@@ -22,9 +22,6 @@ export function IdCard({ e, co }) {
       </div>
 
       <div className="id-hero">
-        <div className="id-photo" style={{ borderColor: c }}>
-          {e.photo ? <img src={e.photo} alt={e.name} /> : <span className="id-photo-ph">NO PHOTO</span>}
-        </div>
         <div className="id-identity">
           <div className="id-name" style={{ fontSize: `${namePt}pt` }} title={e.name}>
             {e.name || 'Employee Name'}
@@ -40,6 +37,9 @@ export function IdCard({ e, co }) {
               {e.site}
             </div>
           )}
+        </div>
+        <div className="id-photo" style={{ borderColor: c }}>
+          {e.photo ? <img src={e.photo} alt={e.name} /> : <span className="id-photo-ph">NO PHOTO</span>}
         </div>
       </div>
 
