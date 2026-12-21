@@ -24,6 +24,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const userAssignedSite = access?.profile?.assigned_site || '';
 
   const [selectedDate, setSelectedDate] = useState(today());
+  const [selectedSite, setSelectedSite] = useState('');
   const [mode, setMode] = useState('bulk');
   const [bulkDrafts, setBulkDrafts] = useState({});
   const [bulkMsg, setBulkMsg] = useState('');
@@ -58,6 +59,14 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     if (userAssignedSite) s.add(userAssignedSite);
     return [...s].sort((a, b) => a.localeCompare(b));
   }, [employees, holidays, userAssignedSite]);
+
+  const filteredEmployees = useMemo(() => {
+    if (!selectedSite) return employees;
+    const key = selectedSite.trim().toLowerCase();
+    return employees.filter((e) => (String(e.site || '').trim() || 'Unassigned').toLowerCase() === key);
+  }, [employees, selectedSite]);
+
+  const filteredEmpIdSet = useMemo(() => new Set(filteredEmployees.map((e) => e.id)), [filteredEmployees]);
 
   const holidaysOnSelectedDate = useMemo(
     () => findHolidaysOnDate(holidays, selectedDate),
@@ -176,7 +185,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     setBulkErr('');
     setBulkDrafts((prev) => {
       const next = { ...prev };
-      employees.forEach((e) => {
+      filteredEmployees.forEach((e) => {
         if (!next[e.id]?.status) {
           next[e.id] = {
             status,
@@ -194,10 +203,10 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     setBulkErr('');
     if (!selectedDate) return setBulkErr('Please select a date.');
     if (prevBlocked) return setBulkErr('Your role does not have permission to enter or edit previous date attendance.');
-    if (!employees.length) return setBulkErr('Add employees first.');
+    if (!filteredEmployees.length) return setBulkErr(selectedSite ? `No employees found for client "${selectedSite}".` : 'Add employees first.');
 
     const toSave = [];
-    for (const e of employees) {
+    for (const e of filteredEmployees) {
       const row = bulkDrafts[e.id];
       if (!row || !row.status) continue;
       const existing = dateRecordMap[e.id];
@@ -368,7 +377,9 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const selectedIndHoliday = selectedIndEmp ? findHolidayForEmpDate(holidays, selectedIndEmp, selectedDate) : null;
 
   const dateStats = useMemo(() => {
-    const recs = Object.values(dateRecordMap);
+    const recs = filteredEmployees
+      .map((e) => dateRecordMap[e.id])
+      .filter(Boolean);
     return {
       marked: recs.length,
       present: recs.filter((r) => r.status === 'Present').length,
@@ -377,11 +388,12 @@ export default function Attendance({ employees, attendance, setAttendance, holid
       sunday: recs.filter((r) => r.status === 'Sunday').length,
       holiday: recs.filter((r) => r.status === 'Government Holiday').length,
     };
-  }, [dateRecordMap]);
+  }, [dateRecordMap, filteredEmployees]);
 
   const list = [...attendance]
+    .filter((a) => !selectedSite || filteredEmpIdSet.has(a.empId))
     .filter((a) =>
-      `${emp(a.empId)?.name || ''} ${emp(a.empId)?.code || ''} ${a.date} ${a.status}`
+      `${emp(a.empId)?.name || ''} ${emp(a.empId)?.code || ''} ${emp(a.empId)?.site || ''} ${a.date} ${a.status}`
         .toLowerCase()
         .includes(q.toLowerCase())
     )
@@ -450,7 +462,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
         </div>
 
         <div className="att-mini-stats">
-          <span>Marked: <strong>{dateStats.marked}/{employees.length}</strong></span>
+          <span>Marked: <strong>{dateStats.marked}/{filteredEmployees.length}</strong></span>
           <span className="dot-sep">•</span>
           <span className="c-present">P: <strong>{dateStats.present}</strong></span>
           <span className="c-absent">A: <strong>{dateStats.absent}</strong></span>
@@ -459,6 +471,45 @@ export default function Attendance({ employees, attendance, setAttendance, holid
           <span className="c-holiday">GH: <strong>{dateStats.holiday}</strong></span>
         </div>
       </div>
+
+      {availableSites.length > 0 && (
+        <div className="panel client-menu-panel" aria-label="Client-wise Attendance Filter">
+          <div className="client-menu-head">
+            <strong>Client-wise Menu:</strong>
+            {selectedSite && (
+              <span className="tag holiday">Active: {selectedSite} ({filteredEmployees.length})</span>
+            )}
+          </div>
+          <div className="client-pills-bar" role="group" aria-label="Select Client Site">
+            <button
+              type="button"
+              className={!selectedSite ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
+              onClick={() => { setSelectedSite(''); setIndEmpId(''); }}
+            >
+              All Clients ({employees.length})
+            </button>
+            {availableSites.map((s) => {
+              const count = employees.filter((e) => (String(e.site || '').trim() || 'Unassigned').toLowerCase() === s.toLowerCase()).length;
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  className={selectedSite === s ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
+                  onClick={() => {
+                    setSelectedSite(s);
+                    setIndEmpId('');
+                    if (isSuperAdmin) {
+                      setHolForm((p) => ({ ...p, site: s }));
+                    }
+                  }}
+                >
+                  {s} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {prevBlocked && (
         <div className="alert">
@@ -488,9 +539,9 @@ export default function Attendance({ employees, attendance, setAttendance, holid
         <div className="panel">
           <div className="bar">
             <div>
-              <h3 style={{ margin: 0 }}>Bulk Attendance — {selectedDate}</h3>
+              <h3 style={{ margin: 0 }}>Bulk Attendance — {selectedDate}{selectedSite ? ` (${selectedSite})` : ''}</h3>
               <p className="muted" style={{ margin: '4px 0 0' }}>
-                Mark attendance for all employees on {selectedDate}. Existing records load automatically.
+                Mark attendance for {selectedSite ? `${selectedSite} employees` : 'all employees'} on {selectedDate}. Existing records load automatically.
               </p>
             </div>
             {(canAdd || canEdit) && !prevBlocked && (
@@ -510,7 +561,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                     Mark Unmarked as Gov. Holiday
                   </button>
                 )}
-                <button type="button" className="primary btn-icon" onClick={saveAllBulk} disabled={!employees.length || busy}>
+                <button type="button" className="primary btn-icon" onClick={saveAllBulk} disabled={!filteredEmployees.length || busy}>
                   <CheckIcon /> {busy ? 'Saving...' : 'Save All Attendance'}
                 </button>
               </div>
@@ -534,7 +585,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                 </tr>
               </thead>
               <tbody>
-                {employees.map((e) => {
+                {filteredEmployees.map((e) => {
                   const row = bulkDrafts[e.id] || { status: '', inTime: '', outTime: '' };
                   const savedRec = dateRecordMap[e.id];
                   const noTime = row.status !== 'Present';
@@ -598,9 +649,9 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                     </tr>
                   );
                 })}
-                {!employees.length && (
+                {!filteredEmployees.length && (
                   <tr>
-                    <td colSpan="7" className="empty">No employees available. Add employees first.</td>
+                    <td colSpan="7" className="empty">No employees available{selectedSite ? ` for ${selectedSite}` : ''}.</td>
                   </tr>
                 )}
               </tbody>
@@ -636,9 +687,9 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                 }}
               >
                 <option value="">-- Choose an employee --</option>
-                {employees.map((e) => (
+                {filteredEmployees.map((e) => (
                   <option key={e.id} value={e.id}>
-                    {e.code} - {e.name} ({e.designation})
+                    {e.code} - {e.name} ({e.designation}){e.site ? ` • ${e.site}` : ''}
                   </option>
                 ))}
               </select>

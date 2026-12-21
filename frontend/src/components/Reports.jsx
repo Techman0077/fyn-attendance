@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { STATUS, cat, today, holidayAppliesToSite } from '../utils.js';
-import { reportPdf, reportXlsx, overallReportPdf, overallReportXlsx } from '../pdf.js';
+import { reportPdf, reportXlsx, overallReportPdf, overallReportXlsx, clientSummaryReportPdf, clientSummaryReportXlsx } from '../pdf.js';
 import { hasPerm } from '../lib/permissions.js';
 import { DownloadIcon } from './Icons.jsx';
 
@@ -23,6 +23,22 @@ export default function Reports({ employees, attendance, holidays = [], company,
   const [allTime, setAllTime] = useState(false);
   const [ovFrom, setOvFrom] = useState(t.slice(0, 7) + '-01');
   const [ovTo, setOvTo] = useState(t);
+
+  // Client-wise Report state
+  const [clientSite, setClientSite] = useState('');
+  const [clAllTime, setClAllTime] = useState(false);
+  const [clFrom, setClFrom] = useState(t.slice(0, 7) + '-01');
+  const [clTo, setClTo] = useState(t);
+
+  const clientSites = useMemo(() => {
+    const map = new Map();
+    employees.forEach((x) => {
+      const s = String(x.site || '').trim() || 'Unassigned';
+      const key = s.toLowerCase();
+      if (!map.has(key)) map.set(key, s);
+    });
+    return [...map.values()].sort((x, y) => x.localeCompare(y));
+  }, [employees]);
 
   const monthEnd = `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate()).padStart(2, '0')}`;
   const [a, b] = mode === 'daily' ? [date, date] : mode === 'monthly' ? [month + '-01', monthEnd] : [from, to];
@@ -271,6 +287,190 @@ export default function Reports({ employees, attendance, holidays = [], company,
     fn(overallData, company);
   };
 
+  // Client-wise Attendance Report calculations
+  const clientData = useMemo(() => {
+    const effectiveTo = !clAllTime && clTo && clTo < t ? clTo : t;
+    const effectiveFrom = !clAllTime ? clFrom : '';
+
+    const uniqueByEmpDate = new Map();
+    mergedAttendance.forEach((r) => {
+      if (!r || !r.empId || !r.date) return;
+      if (r.date > t) return;
+      if (!clAllTime) {
+        if (effectiveFrom && r.date < effectiveFrom) return;
+        if (effectiveTo && r.date > effectiveTo) return;
+      }
+      uniqueByEmpDate.set(`${r.empId}__${r.date}`, r);
+    });
+
+    const byEmp = new Map();
+    uniqueByEmpDate.forEach((r) => {
+      if (!byEmp.has(r.empId)) byEmp.set(r.empId, []);
+      byEmp.get(r.empId).push(r);
+    });
+
+    const filterKey = clientSite ? clientSite.trim().toLowerCase() : '';
+    const filteredEmps = employees.filter((x) => {
+      if (!filterKey) return true;
+      const s = (String(x.site || '').trim() || 'Unassigned').toLowerCase();
+      return s === filterKey;
+    });
+
+    const bySite = new Map();
+    const empBreakdown = [];
+
+    let totalWorking = 0;
+    let totalPresent = 0;
+    let totalAbsent = 0;
+    let totalCL = 0;
+    let totalSL = 0;
+    let totalPL = 0;
+    let totalGH = 0;
+    let totalSun = 0;
+
+    filteredEmps.forEach((x, idx) => {
+      const siteName = String(x.site || '').trim() || 'Unassigned';
+      const siteKey = siteName.toLowerCase();
+      if (!bySite.has(siteKey)) {
+        bySite.set(siteKey, {
+          site: siteName,
+          employees: 0,
+          workingDays: 0,
+          present: 0,
+          absent: 0,
+          cl: 0,
+          sl: 0,
+          pl: 0,
+          gh: 0,
+          sundays: 0,
+        });
+      }
+
+      const recs = byEmp.get(x.id) || [];
+      let p = 0; let ab = 0; let cl = 0; let sl = 0; let pl = 0; let gh = 0; let su = 0;
+      recs.forEach((r) => {
+        if (r.status === 'Present') p += 1;
+        else if (r.status === 'Absent / LOP') ab += 1;
+        else if (r.status === 'Casual Leave') cl += 1;
+        else if (r.status === 'Sick Leave') sl += 1;
+        else if (r.status === 'Personal Leave') pl += 1;
+        else if (r.status === 'Government Holiday') gh += 1;
+        else if (r.status === 'Sunday') su += 1;
+      });
+      const wd = p + ab + cl + sl + pl;
+      const pct = wd > 0 ? `${((p / wd) * 100).toFixed(1)}%` : '0%';
+
+      const bucket = bySite.get(siteKey);
+      bucket.employees += 1;
+      bucket.workingDays += wd;
+      bucket.present += p;
+      bucket.absent += ab;
+      bucket.cl += cl;
+      bucket.sl += sl;
+      bucket.pl += pl;
+      bucket.gh += gh;
+      bucket.sundays += su;
+
+      totalWorking += wd;
+      totalPresent += p;
+      totalAbsent += ab;
+      totalCL += cl;
+      totalSL += sl;
+      totalPL += pl;
+      totalGH += gh;
+      totalSun += su;
+
+      empBreakdown.push({
+        id: x.id,
+        sno: idx + 1,
+        code: x.code,
+        name: x.name,
+        designation: x.designation || '-',
+        site: siteName,
+        workingDays: wd,
+        present: p,
+        absent: ab,
+        cl,
+        sl,
+        pl,
+        gh,
+        sundays: su,
+        pctText: pct,
+        asArray: [idx + 1, x.code, x.name, x.designation || '-', siteName, wd, p, ab, cl, sl, pl, gh, su, pct],
+      });
+    });
+
+    const siteRows = [...bySite.values()]
+      .sort((x, y) => x.site.localeCompare(y.site))
+      .map((r, idx) => {
+        const pct = r.workingDays > 0 ? `${((r.present / r.workingDays) * 100).toFixed(1)}%` : '0%';
+        return {
+          ...r,
+          sno: idx + 1,
+          pctText: pct,
+          asArray: [idx + 1, r.site, r.employees, r.workingDays, r.present, r.absent, r.cl, r.sl, r.pl, r.gh, r.sundays, pct],
+        };
+      });
+
+    const pctText = totalWorking > 0 ? `${((totalPresent / totalWorking) * 100).toFixed(1)}%` : '0%';
+    const rangeLabel = clAllTime
+      ? `All Time (up to ${t})`
+      : `${effectiveFrom || 'Start'} to ${effectiveTo}${clTo > t ? ` (future dates after ${t} excluded)` : ''}`;
+
+    return {
+      selectedSite: clientSite,
+      rangeLabel,
+      head: ['S.No', 'Client Site', 'Employees', 'Working Days', 'Present', 'Absent / LOP', 'CL', 'SL', 'PL', 'Gov. Hol.', 'Sundays', 'Att. %'],
+      siteRows,
+      rows: siteRows.map((r) => r.asArray),
+      summary: {
+        totalClients: siteRows.length,
+        totalEmployees: filteredEmps.length,
+        workingDays: totalWorking,
+        present: totalPresent,
+        absent: totalAbsent,
+        casualLeave: totalCL,
+        sickLeave: totalSL,
+        personalLeave: totalPL,
+        totalLeaves: totalCL + totalSL + totalPL,
+        govHolidays: totalGH,
+        sundays: totalSun,
+        pctText,
+      },
+      employeeExportData: {
+        rangeLabel: `${clientSite ? `Client: ${clientSite} | ` : ''}${rangeLabel}`,
+        head: ['S.No', 'Employee ID', 'Employee Name', 'Designation', 'Site', 'Working Days', 'Present', 'Absent / LOP', 'CL', 'SL', 'PL', 'Gov. Hol.', 'Sundays', 'Att. %'],
+        empRows: empBreakdown,
+        rows: empBreakdown.map((r) => r.asArray),
+        summary: {
+          totalEmployees: filteredEmps.length,
+          workingDays: totalWorking,
+          present: totalPresent,
+          absent: totalAbsent,
+          casualLeave: totalCL,
+          sickLeave: totalSL,
+          personalLeave: totalPL,
+          totalLeaves: totalCL + totalSL + totalPL,
+          govHolidays: totalGH,
+          sundays: totalSun,
+          pctText,
+        },
+      },
+    };
+  }, [employees, mergedAttendance, clientSite, clAllTime, clFrom, clTo, t]);
+
+  const exportClientSummary = (fn) => {
+    if (!clientData.siteRows.length) return alert('No client site data to export.');
+    fn(clientData, company);
+  };
+
+  const exportClientEmployees = (fn) => {
+    if (!clientData.employeeExportData.empRows.length) return alert('No employees found for the selected client site.');
+    fn(clientData.employeeExportData, company);
+  };
+
+  const clientNumCols = new Set([0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
   const overallNumCols = new Set([0, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
 
   return (
@@ -286,6 +486,9 @@ export default function Reports({ employees, attendance, holidays = [], company,
           </button>
           <button type="button" className={sectionView === 'detailed' ? 'tab-btn active' : 'tab-btn'} onClick={() => setSectionView('detailed')}>
             Daily / Monthly / Employee
+          </button>
+          <button type="button" className={sectionView === 'client' ? 'tab-btn active' : 'tab-btn'} onClick={() => setSectionView('client')}>
+            Client-wise Report
           </button>
         </div>
       </div>
@@ -552,6 +755,212 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><strong className="c-holiday">{wiseTotals[3]}</strong></td>
                     <td className="num-col"><strong>{wiseTotals[4]}</strong></td>
                     <td className="num-col"><strong>{wiseTotals[5]}</strong></td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </section>
+      )}
+      {/* SECTION 3: CLIENT-WISE ATTENDANCE REPORT */}
+      {(sectionView === 'all' || sectionView === 'client') && (
+        <section className="report-section" aria-label="Client-wise Attendance Report" style={{ marginTop: 28 }}>
+          <div className="panel">
+            <div className="bar">
+              <div>
+                <h3 style={{ margin: 0 }}>Client-wise Attendance Report</h3>
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  View and download attendance summaries grouped by client site / warehouse.
+                </p>
+              </div>
+              <button
+                type="button"
+                className={clAllTime ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
+                onClick={() => setClAllTime((v) => !v)}
+              >
+                {clAllTime ? 'All Time: Active' : 'All Time'}
+              </button>
+            </div>
+
+            <div className="client-pills-bar" role="group" aria-label="Filter report by client site">
+              <button
+                type="button"
+                className={!clientSite ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
+                onClick={() => setClientSite('')}
+              >
+                All Clients ({employees.length})
+              </button>
+              {clientSites.map((s) => {
+                const count = employees.filter((x) => (String(x.site || '').trim() || 'Unassigned').toLowerCase() === s.toLowerCase()).length;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    className={clientSite === s ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
+                    onClick={() => setClientSite(s)}
+                  >
+                    {s} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="form" style={{ marginTop: 12 }}>
+              <label>
+                Client Site
+                <select value={clientSite} onChange={(ev) => setClientSite(ev.target.value)}>
+                  <option value="">All Clients</option>
+                  {clientSites.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </label>
+              <label>
+                From Date
+                <input
+                  type="date"
+                  value={clFrom}
+                  disabled={clAllTime}
+                  max={t}
+                  onChange={(ev) => { setClAllTime(false); setClFrom(ev.target.value); }}
+                />
+              </label>
+              <label>
+                To Date
+                <input
+                  type="date"
+                  value={clTo}
+                  disabled={clAllTime}
+                  max={t}
+                  onChange={(ev) => { setClAllTime(false); setClTo(ev.target.value); }}
+                />
+              </label>
+            </div>
+
+            <div className="row-end">
+              {canPdf && (
+                <button type="button" className="btn-icon" onClick={() => exportClientSummary(clientSummaryReportPdf)}>
+                  <DownloadIcon size={15} /> Client Summary PDF
+                </button>
+              )}
+              {canExcel && (
+                <button type="button" className="primary btn-icon" onClick={() => exportClientSummary(clientSummaryReportXlsx)}>
+                  <DownloadIcon size={15} /> Client Summary Excel
+                </button>
+              )}
+              {canPdf && (
+                <button type="button" className="btn-icon" onClick={() => exportClientEmployees(overallReportPdf)}>
+                  <DownloadIcon size={15} /> Employee List PDF
+                </button>
+              )}
+              {canExcel && (
+                <button type="button" className="primary-outline btn-icon" onClick={() => exportClientEmployees(overallReportXlsx)}>
+                  <DownloadIcon size={15} /> Employee List Excel
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="panel tablewrap">
+            <h3>Client Site Summary{clientSite ? ` — ${clientSite}` : ''}</h3>
+            <p className="muted">Range: {clientData.rangeLabel} | Gov. Holidays &amp; Sundays excluded from Working Days &amp; Absent/LOP</p>
+            <table className="report-table">
+              <thead>
+                <tr>
+                  {clientData.head.map((h, idx) => (
+                    <th key={h} className={clientNumCols.has(idx) ? 'num-col' : ''}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {clientData.siteRows.map((r) => (
+                  <tr key={r.site}>
+                    <td className="num-col">{r.sno}</td>
+                    <td><strong>{r.site}</strong></td>
+                    <td className="num-col">{r.employees}</td>
+                    <td className="num-col"><strong>{r.workingDays}</strong></td>
+                    <td className="num-col"><span className="c-present"><strong>{r.present}</strong></span></td>
+                    <td className="num-col"><span className="c-absent"><strong>{r.absent}</strong></span></td>
+                    <td className="num-col">{r.cl}</td>
+                    <td className="num-col">{r.sl}</td>
+                    <td className="num-col">{r.pl}</td>
+                    <td className="num-col"><span className="c-holiday"><strong>{r.gh}</strong></span></td>
+                    <td className="num-col"><span className="c-sunday"><strong>{r.sundays}</strong></span></td>
+                    <td className="num-col"><strong>{r.pctText}</strong></td>
+                  </tr>
+                ))}
+                {!clientData.siteRows.length && (
+                  <tr>
+                    <td colSpan={clientData.head.length} className="empty">No client site records found.</td>
+                  </tr>
+                )}
+              </tbody>
+              {clientData.siteRows.length > 0 && (
+                <tfoot>
+                  <tr className="totals-row">
+                    <td colSpan="2"><strong>Total ({clientData.summary.totalClients} Client{clientData.summary.totalClients === 1 ? '' : 's'})</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.totalEmployees}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.workingDays}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.present}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.absent}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.casualLeave}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.sickLeave}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.personalLeave}</strong></td>
+                    <td className="num-col"><strong className="c-holiday">{clientData.summary.govHolidays}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.sundays}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.pctText}</strong></td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+
+          <div className="panel tablewrap">
+            <h3>Employee Details{clientSite ? ` — ${clientSite}` : ' (All Clients)'}</h3>
+            <table className="report-table">
+              <thead>
+                <tr>
+                  {clientData.employeeExportData.head.map((h, idx) => (
+                    <th key={h} className={overallNumCols.has(idx) ? 'num-col' : ''}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {clientData.employeeExportData.empRows.map((r) => (
+                  <tr key={r.id}>
+                    <td className="num-col">{r.sno}</td>
+                    <td><strong>{r.code}</strong></td>
+                    <td>{r.name}</td>
+                    <td>{r.designation}</td>
+                    <td>{r.site}</td>
+                    <td className="num-col"><strong>{r.workingDays}</strong></td>
+                    <td className="num-col"><span className="c-present"><strong>{r.present}</strong></span></td>
+                    <td className="num-col"><span className="c-absent"><strong>{r.absent}</strong></span></td>
+                    <td className="num-col">{r.cl}</td>
+                    <td className="num-col">{r.sl}</td>
+                    <td className="num-col">{r.pl}</td>
+                    <td className="num-col"><span className="c-holiday"><strong>{r.gh}</strong></span></td>
+                    <td className="num-col"><span className="c-sunday"><strong>{r.sundays}</strong></span></td>
+                    <td className="num-col"><strong>{r.pctText}</strong></td>
+                  </tr>
+                ))}
+                {!clientData.employeeExportData.empRows.length && (
+                  <tr>
+                    <td colSpan={clientData.employeeExportData.head.length} className="empty">No employees found for this client site.</td>
+                  </tr>
+                )}
+              </tbody>
+              {clientData.employeeExportData.empRows.length > 0 && (
+                <tfoot>
+                  <tr className="totals-row">
+                    <td colSpan="5"><strong>Total ({clientData.summary.totalEmployees} Employees)</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.workingDays}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.present}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.absent}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.casualLeave}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.sickLeave}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.personalLeave}</strong></td>
+                    <td className="num-col"><strong className="c-holiday">{clientData.summary.govHolidays}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.sundays}</strong></td>
+                    <td className="num-col"><strong>{clientData.summary.pctText}</strong></td>
                   </tr>
                 </tfoot>
               )}

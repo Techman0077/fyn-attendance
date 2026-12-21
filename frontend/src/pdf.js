@@ -709,3 +709,194 @@ export function overallReportXlsx(data, co) {
   XLSX.utils.book_append_sheet(wb, ws, 'Overall Attendance');
   XLSX.writeFile(wb, 'overall-attendance-report.xlsx');
 }
+
+// ============================================================================
+// CLIENT-WISE ATTENDANCE SUMMARY REPORT (12 columns, exact 269mm A4 landscape)
+// ============================================================================
+export async function clientSummaryReportPdf(data, co) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const c = rgb(co?.color);
+  const resolvedLogo = await toDataUrl(co?.logo);
+
+  let x = 14;
+  if (resolvedLogo) {
+    fit(doc, resolvedLogo, 14, 8, 18, 18);
+    x = 36;
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(20, 24, 40);
+  doc.text(co?.name || 'Company / Customer Name', x, 14);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 96, 110);
+  if (co?.address) {
+    doc.text(doc.splitTextToSize(co.address, 220).slice(0, 2), x, 19.5);
+  }
+
+  doc.setDrawColor(...c);
+  doc.setLineWidth(0.5);
+  doc.line(14, 28, 283, 28);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(...c);
+  doc.text(`Client-wise Attendance Report${data.selectedSite ? ` — ${data.selectedSite}` : ''}`, 14, 34.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 96, 110);
+  doc.text(`Date Range: ${data.rangeLabel}`, 14, 39.5);
+
+  // 12 columns summing to EXACTLY 269mm
+  const columnStyles = {
+    0: { cellWidth: 12, halign: 'center' },  // S.No
+    1: { cellWidth: 53, halign: 'left' },    // Client Site
+    2: { cellWidth: 20, halign: 'center' },  // Employees
+    3: { cellWidth: 22, halign: 'center' },  // Working Days
+    4: { cellWidth: 20, halign: 'center' },  // Present
+    5: { cellWidth: 22, halign: 'center' },  // Absent / LOP
+    6: { cellWidth: 18, halign: 'center' },  // CL
+    7: { cellWidth: 18, halign: 'center' },  // SL
+    8: { cellWidth: 18, halign: 'center' },  // PL
+    9: { cellWidth: 22, halign: 'center' },  // Gov. Hol.
+    10: { cellWidth: 20, halign: 'center' }, // Sundays
+    11: { cellWidth: 24, halign: 'center', fontStyle: 'bold' }, // Att. %
+  };
+
+  const alignments = Object.fromEntries(
+    Object.entries(columnStyles).map(([k, v]) => [Number(k), v.halign || 'left'])
+  );
+
+  const alignedHead = data.head.map((label, idx) => ({
+    content: label,
+    styles: { halign: alignments[idx] || 'center', valign: 'middle' },
+  }));
+
+  const s = data.summary;
+  const alignedFoot = [
+    {
+      content: `Total (${s.totalClients} Client${s.totalClients === 1 ? '' : 's'})`,
+      colSpan: 2,
+      styles: { halign: 'left', fontStyle: 'bold' },
+    },
+    { content: String(s.totalEmployees), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.workingDays), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.present), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.absent), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.casualLeave), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.sickLeave), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.personalLeave), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.govHolidays || 0), styles: { halign: 'center', fontStyle: 'bold', textColor: [109, 40, 217] } },
+    { content: String(s.sundays), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: s.pctText, styles: { halign: 'center', fontStyle: 'bold' } },
+  ];
+
+  autoTable(doc, {
+    head: [alignedHead],
+    body: data.rows,
+    foot: [alignedFoot],
+    startY: 44,
+    tableWidth: 269,
+    margin: { left: 14, right: 14, bottom: 14 },
+    theme: 'grid',
+    rowPageBreak: 'avoid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: 2.5,
+      valign: 'middle',
+      lineColor: [214, 221, 232],
+      lineWidth: 0.2,
+      textColor: [22, 32, 47],
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: c,
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      cellPadding: 2.6,
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    footStyles: {
+      fillColor: [236, 241, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2.6,
+      lineColor: [180, 192, 210],
+      lineWidth: 0.25,
+    },
+    columnStyles,
+    didParseCell(hookData) {
+      if (hookData.section === 'body' && hookData.column.index === 9 && Number(hookData.cell.raw) > 0) {
+        hookData.cell.styles.textColor = [109, 40, 217];
+        hookData.cell.styles.fontStyle = 'bold';
+      }
+    },
+  });
+
+  addPageNumbers(doc);
+  const suffix = data.selectedSite
+    ? `-${String(data.selectedSite).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+    : '';
+  doc.save(`client-wise-attendance-report${suffix}.pdf`);
+}
+
+export function clientSummaryReportXlsx(data, co) {
+  const s = data.summary;
+  const totalsRow = [
+    'Total',
+    `${s.totalClients} Client${s.totalClients === 1 ? '' : 's'}`,
+    s.totalEmployees,
+    s.workingDays,
+    s.present,
+    s.absent,
+    s.casualLeave,
+    s.sickLeave,
+    s.personalLeave,
+    s.govHolidays || 0,
+    s.sundays,
+    s.pctText,
+  ];
+
+  const sheetRows = [
+    [co?.name || 'Company / Customer Name'],
+    [co?.address || ''],
+    [`Client-wise Attendance Report${data.selectedSite ? ` — ${data.selectedSite}` : ''}`],
+    [`Date Range: ${data.rangeLabel}`],
+    [],
+    data.head,
+    ...data.rows,
+    totalsRow,
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(sheetRows);
+  const lastCol = Math.max(0, data.head.length - 1);
+  ws['!cols'] = computeExcelColWidths([data.head, ...data.rows, totalsRow], 11, 36);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: lastCol } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: lastCol } },
+  ];
+  ws['!rows'] = [
+    { hpt: 24 },
+    { hpt: 18 },
+    { hpt: 20 },
+    { hpt: 16 },
+    { hpt: 8 },
+    { hpt: 24 },
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Client Summary');
+  const suffix = data.selectedSite
+    ? `-${String(data.selectedSite).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+    : '';
+  XLSX.writeFile(wb, `client-wise-attendance-report${suffix}.xlsx`);
+}

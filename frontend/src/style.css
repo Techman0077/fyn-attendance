@@ -367,6 +367,9 @@ tr.row-saved { background: var(--surface-alt); }
 .holiday-btn:hover:not(:disabled) { background: #ede9fe; }
 .holiday-submit-btn { background: #7c3aed !important; border-color: #7c3aed !important; }
 .holiday-chip-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.client-menu-panel { padding: 12px 16px; }
+.client-menu-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+.client-pills-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .bulk-quick-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .saved-cell { display: inline-flex; align-items: center; gap: 6px; }
 .status-select { font-weight: 600; }
