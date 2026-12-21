@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   full_name TEXT NOT NULL,
   email TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
+  assigned_site TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
   is_super_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_super_admin IN (0, 1)),
   is_initial_super_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_initial_super_admin IN (0, 1)),
@@ -141,3 +142,32 @@ CREATE TABLE IF NOT EXISTS attendance (
 
 CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(date DESC);
 CREATE INDEX IF NOT EXISTS idx_attendance_emp_date ON attendance(emp_id, date);
+
+-- 11. USER_EMPLOYEE_ALLOCATIONS (Site-wise / user-wise employee isolation)
+CREATE TABLE IF NOT EXISTS user_employee_allocations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  allocated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, employee_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_alloc_user ON user_employee_allocations(user_id);
+CREATE INDEX IF NOT EXISTS idx_alloc_emp ON user_employee_allocations(employee_id);
+
+-- 12. GOVERNMENT_HOLIDAYS (Manual site-wise / global holiday management)
+CREATE TABLE IF NOT EXISTS government_holidays (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  name TEXT NOT NULL,
+  site TEXT NOT NULL DEFAULT 'ALL',
+  site_key TEXT NOT NULL DEFAULT 'all',
+  status TEXT NOT NULL DEFAULT 'Government Holiday',
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (date, site_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_holidays_date ON government_holidays(date DESC);

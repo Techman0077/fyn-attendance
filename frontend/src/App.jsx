@@ -7,6 +7,7 @@ import {
   fetchAppSettingsAndThemes,
   fetchEmployees,
   fetchAttendance,
+  fetchHolidays,
   updateAppSettings,
   uploadAssetToStorage,
   signOutUser,
@@ -30,7 +31,7 @@ import Company from './components/Company.jsx';
 import IdCards from './components/IdCards.jsx';
 import SuperAdminPanel from './components/SuperAdminPanel.jsx';
 import ChangePasswordModal from './components/ChangePasswordModal.jsx';
-import { KeyIcon, MenuIcon } from './components/Icons.jsx';
+import { KeyIcon, MenuIcon, CloseIcon, HamburgerIcon } from './components/Icons.jsx';
 
 function readHashRoute() {
   if (typeof window === 'undefined') return 'dashboard';
@@ -45,6 +46,7 @@ export default function App() {
 
   const [employees, setEmployees] = useState([]);
   const [attendance, setAttendance] = useState([]);
+  const [holidays, setHolidays] = useState([]);
   const [themes, setThemes] = useState([]);
   const [previewTheme, setPreviewTheme] = useState(null);
 
@@ -79,15 +81,17 @@ export default function App() {
       setAccess(myAccess);
       setAuthError('');
 
-      const [{ settings: loadedSettings, themes: loadedThemes }, emps, atts] = await Promise.all([
+      const [{ settings: loadedSettings, themes: loadedThemes }, emps, atts, hols] = await Promise.all([
         fetchAppSettingsAndThemes(),
         fetchEmployees().catch(() => []),
         fetchAttendance().catch(() => []),
+        fetchHolidays().catch(() => []),
       ]);
       setSettings(loadedSettings);
       setThemes(loadedThemes);
       setEmployees(emps);
       setAttendance(atts);
+      setHolidays(hols);
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) {
         setAuthToken('');
@@ -210,6 +214,7 @@ export default function App() {
     setAccess(null);
     setEmployees([]);
     setAttendance([]);
+    setHolidays([]);
     setPreviewTheme(null);
     const pub = await fetchPublicBootstrap();
     setPublicBootstrap(pub);
@@ -279,7 +284,7 @@ export default function App() {
       );
     }
 
-    const commonProps = { employees, attendance, company, access };
+    const commonProps = { employees, attendance, holidays, company, access };
     switch (page) {
       case 'dashboard':
         return <Dashboard {...commonProps} welcomeText={settings.branding?.welcomeText} />;
@@ -290,6 +295,7 @@ export default function App() {
           <Attendance
             {...commonProps}
             setAttendance={setAttendance}
+            setHolidays={setHolidays}
             systemConfig={settings.system_config}
           />
         );
@@ -308,10 +314,19 @@ export default function App() {
 
   return (
     <div className="shell">
+      {open && <div className="side-backdrop noprint" onClick={() => setOpen(false)} aria-hidden="true" />}
       <aside className={`side noprint ${open ? 'open' : ''}`}>
         <div className="brand">
           {settings.branding?.companyLogo ? <img src={settings.branding.companyLogo} alt="" /> : null}
           <span>{settings.branding?.appName || company.name || 'Attendance System'}</span>
+          <button
+            type="button"
+            className="side-close"
+            aria-label="Close navigation menu"
+            onClick={() => setOpen(false)}
+          >
+            <CloseIcon size={18} />
+          </button>
         </div>
         <nav>
           {visibleMenu.map((item) => (
@@ -331,17 +346,24 @@ export default function App() {
 
       <div className="main">
         <header className="top noprint">
-          <button className="menu" onClick={() => setOpen(!open)}>Menu</button>
+          <button type="button" className="menu btn-icon" aria-label="Open navigation menu" onClick={() => setOpen(!open)}>
+            <HamburgerIcon size={18} />
+          </button>
           <span className="header-subtext">{settings.branding?.headerText || 'Attendance Portal'}</span>
           {previewTheme && <span className="tag leave">Theme Preview Active</span>}
           <span className="user">
-            <b>{access.profile.full_name}</b>{' '}
+            <b className="user-name">{access.profile.full_name}</b>{' '}
             <span className="tag future-pill">{access.role?.name || (access.is_super_admin ? 'Super Admin' : 'User')}</span>
+            {!access.is_super_admin && access.profile.assigned_site && (
+              <span className="tag holiday">{access.profile.assigned_site}</span>
+            )}
           </span>
-          <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
-            <KeyIcon size={14} /> Password
-          </button>
-          <button type="button" className="btn-sm" onClick={handleLogout}>Log out</button>
+          <div className="top-actions">
+            <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
+              <KeyIcon size={14} /> Password
+            </button>
+            <button type="button" className="btn-sm" onClick={handleLogout}>Log out</button>
+          </div>
         </header>
 
         <main className="content">{renderPage()}</main>

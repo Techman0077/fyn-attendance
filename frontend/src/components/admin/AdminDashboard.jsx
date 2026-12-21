@@ -21,8 +21,9 @@ export default function AdminDashboard({
   ];
 
   const shortcuts = [
-    { key: 'users', label: 'User Management', desc: 'Create users, assign roles, activate/deactivate & reset passwords', icon: <UsersIcon size={18} /> },
-    { key: 'roles', label: 'Roles & Permissions', desc: 'Manage 6 default roles, custom roles & permission matrix', icon: <KeyIcon size={18} /> },
+    { key: 'users', label: 'User Management', desc: 'Create users, assign sites & roles, activate/deactivate & reset passwords', icon: <UsersIcon size={18} /> },
+    { key: 'allocation', label: 'Employee Allocation', desc: 'Allocate specific employees to users & manage site-wise isolation', icon: <UsersIcon size={18} /> },
+    { key: 'roles', label: 'Roles & Permissions', desc: 'Manage default roles, custom roles & permission matrix', icon: <KeyIcon size={18} /> },
     { key: 'website', label: 'Website Customization', desc: 'Customize branding, texts & all 10 application colors', icon: <PaletteIcon size={18} /> },
     { key: 'themes', label: 'Theme Management', desc: 'Glassmorphism, Neumorphism, Skeuomorphism & 10 preset themes', icon: <SlidersIcon size={18} /> },
     { key: 'branding', label: 'Logo & Login Page', desc: 'Upload logos, favicon & customize login screen', icon: <ShieldIcon size={18} /> },

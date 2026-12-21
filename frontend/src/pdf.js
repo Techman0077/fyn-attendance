@@ -54,6 +54,55 @@ function fitSingleLineText(doc, text, maxW, startPt, minPt = 5.5) {
   return clipped + '...';
 }
 
+function addPageNumbers(doc) {
+  const totalPages = doc.getNumberOfPages();
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(115, 125, 140);
+    doc.text(`Page ${i} of ${totalPages}`, pageWidth - 14, pageHeight - 6, { align: 'right' });
+    doc.text(`Generated: ${new Date().toLocaleString()}`, 14, pageHeight - 6, { align: 'left' });
+  }
+}
+
+function computeExcelColWidths(rows, minWidth = 10, maxWidth = 38) {
+  const colCount = rows.reduce((max, r) => Math.max(max, Array.isArray(r) ? r.length : 0), 0);
+  const widths = [];
+  for (let c = 0; c < colCount; c++) {
+    let maxLen = minWidth;
+    for (const row of rows) {
+      if (!Array.isArray(row) || row[c] === undefined || row[c] === null) continue;
+      // Skip merged single-title rows spanning across column 0
+      if (c === 0 && row.length === 1) continue;
+      const cellStr = String(row[c]);
+      const len = Math.min(maxWidth, Math.max(minWidth, cellStr.length + 3));
+      if (len > maxLen) maxLen = len;
+    }
+    widths.push({ wch: maxLen });
+  }
+  return widths;
+}
+
+function buildAlignedFooterRow(totalsRow, labelColSpan, alignments) {
+  const out = [
+    {
+      content: String(totalsRow[0] ?? 'Total'),
+      colSpan: labelColSpan,
+      styles: { halign: 'left', fontStyle: 'bold' },
+    },
+  ];
+  for (let i = labelColSpan; i < totalsRow.length; i++) {
+    out.push({
+      content: String(totalsRow[i] ?? ''),
+      styles: { halign: alignments[i] || 'center', fontStyle: 'bold' },
+    });
+  }
+  return out;
+}
+
 export async function idCardsPdf(emps, co) {
   const doc = new jsPDF({ unit: 'mm', format: [86, 110] });
   const c = rgb(co?.color);
@@ -199,132 +248,367 @@ export async function idCardsPdf(emps, co) {
   doc.save(emps.length === 1 ? `ID-${safeCode}.pdf` : 'employee-id-cards.pdf');
 }
 
-export async function reportPdf(title, subtitle, head, body, co) {
-  const doc = new jsPDF({ orientation: 'landscape' });
+// ============================================================================
+// DETAILED ATTENDANCE REPORTS (Daily / Monthly / Employee-wise)
+// A4 Landscape usable width = 297 - 14 - 14 = 269mm
+// ============================================================================
+export async function reportPdf(title, subtitle, head, body, co, options = {}) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const c = rgb(co?.color);
   const resolvedLogo = await toDataUrl(co?.logo);
+
   let x = 14;
-  if (resolvedLogo) { fit(doc, resolvedLogo, 14, 8, 20, 20); x = 38; }
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.setTextColor(20, 24, 40);
-  doc.text(co?.name || 'Attendance Report', x, 15);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(90, 96, 110);
-  doc.text(doc.splitTextToSize(co?.address || '', 200).slice(0, 2), x, 21);
-  doc.setFontSize(12); doc.setTextColor(...c); doc.text(title, 14, 36);
-  doc.setFontSize(9); doc.setTextColor(90, 96, 110); doc.text(subtitle, 14, 42);
-  autoTable(doc, { head: [head], body, startY: 46, headStyles: { fillColor: c }, styles: { fontSize: 8 } });
+  if (resolvedLogo) {
+    fit(doc, resolvedLogo, 14, 8, 18, 18);
+    x = 36;
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(20, 24, 40);
+  doc.text(co?.name || 'Attendance Report', x, 14);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 96, 110);
+  if (co?.address) {
+    doc.text(doc.splitTextToSize(co.address, 220).slice(0, 2), x, 19.5);
+  }
+
+  doc.setDrawColor(...c);
+  doc.setLineWidth(0.5);
+  doc.line(14, 28, 283, 28);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(...c);
+  doc.text(title, 14, 34.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 96, 110);
+  doc.text(subtitle, 14, 39.5);
+
+  const isEmployeeMode = options.mode === 'employee' || head.length === 9;
+
+  // Explicit widths summing to exactly 269mm
+  const columnStyles = isEmployeeMode
+    ? {
+        0: { cellWidth: 24, halign: 'left' },    // ID
+        1: { cellWidth: 46, halign: 'left' },    // Name
+        2: { cellWidth: 38, halign: 'left' },    // Designation
+        3: { cellWidth: 24, halign: 'center' },  // Present
+        4: { cellWidth: 24, halign: 'center' },  // Leave
+        5: { cellWidth: 29, halign: 'center' },  // Absent / LOP
+        6: { cellWidth: 28, halign: 'center' },  // Gov. Holiday
+        7: { cellWidth: 26, halign: 'center' },  // Sunday
+        8: { cellWidth: 30, halign: 'center', fontStyle: 'bold' }, // Total
+      }
+    : {
+        0: { cellWidth: 26, halign: 'center' },  // Date
+        1: { cellWidth: 24, halign: 'left' },    // ID
+        2: { cellWidth: 48, halign: 'left' },    // Name
+        3: { cellWidth: 39, halign: 'left' },    // Designation
+        4: { cellWidth: 40, halign: 'left' },    // Client Site
+        5: { cellWidth: 40, halign: 'center' },  // Status
+        6: { cellWidth: 26, halign: 'center' },  // Check-in
+        7: { cellWidth: 26, halign: 'center' },  // Check-out
+      };
+
+  const alignments = Object.fromEntries(
+    Object.entries(columnStyles).map(([k, v]) => [Number(k), v.halign || 'left'])
+  );
+
+  // Align header cells identically with body & footer columns
+  const alignedHead = head.map((label, idx) => ({
+    content: label,
+    styles: { halign: alignments[idx] || 'left', valign: 'middle' },
+  }));
+
+  const foot = options.totalsRow
+    ? [buildAlignedFooterRow(options.totalsRow, isEmployeeMode ? 3 : 5, alignments)]
+    : undefined;
+
+  autoTable(doc, {
+    head: [alignedHead],
+    body,
+    foot,
+    startY: 43,
+    tableWidth: 269,
+    margin: { left: 14, right: 14, bottom: 14 },
+    theme: 'grid',
+    rowPageBreak: 'avoid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: 2.4,
+      valign: 'middle',
+      lineColor: [214, 221, 232],
+      lineWidth: 0.2,
+      textColor: [22, 32, 47],
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: c,
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2.6,
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    footStyles: {
+      fillColor: [236, 241, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2.6,
+      lineColor: [180, 192, 210],
+      lineWidth: 0.25,
+    },
+    columnStyles,
+    didParseCell(hookData) {
+      if (hookData.section === 'body' && !isEmployeeMode && hookData.column.index === 5) {
+        if (hookData.cell.raw === 'Government Holiday') {
+          hookData.cell.styles.textColor = [109, 40, 217];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
+  });
+
+  addPageNumbers(doc);
   doc.save(`${title.replace(/\s+/g, '-').toLowerCase()}.pdf`);
 }
 
-export function reportXlsx(title, subtitle, head, body, co) {
-  const ws = XLSX.utils.aoa_to_sheet([[co?.name || ''], [co?.address || ''], [title], [subtitle], [], head, ...body]);
+export function reportXlsx(title, subtitle, head, body, co, options = {}) {
+  const sheetRows = [
+    [co?.name || 'Attendance Report'],
+    [co?.address || ''],
+    [title],
+    [subtitle],
+    [],
+    head,
+    ...body,
+  ];
+  if (options.totalsRow) {
+    sheetRows.push(options.totalsRow);
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(sheetRows);
+  const lastCol = Math.max(0, head.length - 1);
+  ws['!cols'] = computeExcelColWidths([head, ...body, ...(options.totalsRow ? [options.totalsRow] : [])], 11, 36);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: lastCol } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: lastCol } },
+  ];
+  ws['!rows'] = [
+    { hpt: 24 },
+    { hpt: 18 },
+    { hpt: 20 },
+    { hpt: 16 },
+    { hpt: 8 },
+    { hpt: 24 },
+  ];
+
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Report');
   XLSX.writeFile(wb, `${title.replace(/\s+/g, '-').toLowerCase()}.xlsx`);
 }
 
+// ============================================================================
+// OVERALL ATTENDANCE REPORT (14 columns, exact 269mm A4 landscape alignment)
+// ============================================================================
 export async function overallReportPdf(data, co) {
-  const doc = new jsPDF({ orientation: 'landscape' });
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const c = rgb(co?.color);
   const resolvedLogo = await toDataUrl(co?.logo);
+
   let x = 14;
   if (resolvedLogo) {
-    fit(doc, resolvedLogo, 14, 8, 20, 20);
-    x = 38;
+    fit(doc, resolvedLogo, 14, 8, 18, 18);
+    x = 36;
   }
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15);
+  doc.setFontSize(14);
   doc.setTextColor(20, 24, 40);
-  doc.text(co?.name || 'Company / Customer Name', x, 15);
+  doc.text(co?.name || 'Company / Customer Name', x, 14);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setTextColor(90, 96, 110);
   if (co?.address) {
-    doc.text(doc.splitTextToSize(co.address, 220).slice(0, 2), x, 21);
+    doc.text(doc.splitTextToSize(co.address, 220).slice(0, 2), x, 19.5);
   }
 
   doc.setDrawColor(...c);
-  doc.setLineWidth(0.6);
-  doc.line(14, 30, 283, 30);
+  doc.setLineWidth(0.5);
+  doc.line(14, 28, 283, 28);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
+  doc.setFontSize(12);
   doc.setTextColor(...c);
-  doc.text('Overall Attendance Report', 14, 37);
+  doc.text('Overall Attendance Report', 14, 34.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setTextColor(90, 96, 110);
-  doc.text(`Date Range: ${data.rangeLabel}`, 14, 42.5);
+  doc.text(`Date Range: ${data.rangeLabel}`, 14, 39.5);
 
-  // Summary KPI Cards
+  // Summary KPI Cards (7 cards across 269mm: 7 * 36.7 + 6 * 2 = 268.9mm)
   const s = data.summary;
   const kpis = [
-    ['Total Employees', String(s.totalEmployees), [29, 78, 216]],
-    ['Overall Present', String(s.present), [22, 163, 74]],
-    ['Overall Absent / LOP', String(s.absent), [220, 38, 38]],
-    ['Overall Leave (CL/SL/PL)', `${s.totalLeaves} (${s.casualLeave}/${s.sickLeave}/${s.personalLeave})`, [202, 138, 4]],
-    ['Overall Sundays', String(s.sundays), [234, 88, 12]],
-    ['Overall Attendance %', s.pctText, [15, 118, 110]],
+    ['Employees', String(s.totalEmployees), [29, 78, 216]],
+    ['Present', String(s.present), [22, 163, 74]],
+    ['Absent / LOP', String(s.absent), [220, 38, 38]],
+    ['Leave (CL/SL/PL)', `${s.totalLeaves} (${s.casualLeave}/${s.sickLeave}/${s.personalLeave})`, [202, 138, 4]],
+    ['Gov. Holidays', String(s.govHolidays || 0), [124, 58, 237]],
+    ['Sundays', String(s.sundays), [234, 88, 12]],
+    ['Attendance %', s.pctText, [15, 118, 110]],
   ];
 
-  const cardW = 43.2;
+  const cardW = 36.7;
   const gap = 2;
   kpis.forEach(([label, val, col], idx) => {
     const cx = 14 + idx * (cardW + gap);
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.3);
-    doc.roundedRect(cx, 46, cardW, 14, 1.5, 1.5, 'FD');
+    doc.setLineWidth(0.25);
+    doc.roundedRect(cx, 43, cardW, 13.5, 1.5, 1.5, 'FD');
 
     doc.setFillColor(...col);
-    doc.rect(cx, 46, cardW, 1.4, 'F');
+    doc.rect(cx, 43, cardW, 1.3, 'F');
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.4);
     doc.setTextColor(100, 110, 128);
-    doc.text(label, cx + 2.5, 51.2);
+    doc.text(label, cx + 2.2, 48.2);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
+    doc.setFontSize(9.2);
     doc.setTextColor(...col);
-    doc.text(val, cx + 2.5, 57.5);
+    doc.text(val, cx + 2.2, 54.1);
   });
 
+  // 14 columns summing to EXACTLY 269mm (A4 landscape usable width)
+  const columnStyles = {
+    0: { cellWidth: 10, halign: 'center' },  // S.No
+    1: { cellWidth: 21, halign: 'left' },    // Emp ID
+    2: { cellWidth: 36, halign: 'left' },    // Emp Name
+    3: { cellWidth: 27, halign: 'left' },    // Designation
+    4: { cellWidth: 23, halign: 'left' },    // Site
+    5: { cellWidth: 18, halign: 'center' },  // Working Days
+    6: { cellWidth: 17, halign: 'center' },  // Present
+    7: { cellWidth: 19, halign: 'center' },  // Absent / LOP
+    8: { cellWidth: 15, halign: 'center' },  // CL
+    9: { cellWidth: 15, halign: 'center' },  // SL
+    10: { cellWidth: 15, halign: 'center' }, // PL
+    11: { cellWidth: 17, halign: 'center' }, // Gov. Hol.
+    12: { cellWidth: 16, halign: 'center' }, // Sundays
+    13: { cellWidth: 20, halign: 'center', fontStyle: 'bold' }, // Att. %
+  };
+
+  const alignments = Object.fromEntries(
+    Object.entries(columnStyles).map(([k, v]) => [Number(k), v.halign || 'left'])
+  );
+
+  const alignedHead = data.head.map((label, idx) => ({
+    content: label,
+    styles: { halign: alignments[idx] || 'center', valign: 'middle' },
+  }));
+
+  const alignedFoot = [
+    {
+      content: `Total (${s.totalEmployees} Employees)`,
+      colSpan: 5,
+      styles: { halign: 'left', fontStyle: 'bold' },
+    },
+    { content: String(s.workingDays), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.present), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.absent), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.casualLeave), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.sickLeave), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.personalLeave), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: String(s.govHolidays || 0), styles: { halign: 'center', fontStyle: 'bold', textColor: [109, 40, 217] } },
+    { content: String(s.sundays), styles: { halign: 'center', fontStyle: 'bold' } },
+    { content: s.pctText, styles: { halign: 'center', fontStyle: 'bold' } },
+  ];
+
   autoTable(doc, {
-    head: [data.head],
+    head: [alignedHead],
     body: data.rows,
-    foot: [data.totalsRow],
-    startY: 64,
-    headStyles: { fillColor: c, fontSize: 7.5, halign: 'center' },
-    footStyles: { fillColor: [241, 245, 249], textColor: [20, 24, 40], fontStyle: 'bold', fontSize: 8 },
-    styles: { fontSize: 7.8, cellPadding: 2.2 },
-    columnStyles: {
-      0: { halign: 'center', cellWidth: 11 },
-      1: { cellWidth: 24 },
-      2: { cellWidth: 38 },
-      3: { cellWidth: 32 },
-      4: { halign: 'center' },
-      5: { halign: 'center' },
-      6: { halign: 'center' },
-      7: { halign: 'center' },
-      8: { halign: 'center' },
-      9: { halign: 'center' },
-      10: { halign: 'center' },
-      11: { halign: 'center', fontStyle: 'bold' },
+    foot: [alignedFoot],
+    startY: 60.5,
+    tableWidth: 269,
+    margin: { left: 14, right: 14, bottom: 14 },
+    theme: 'grid',
+    rowPageBreak: 'avoid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.4,
+      cellPadding: 2.1,
+      valign: 'middle',
+      lineColor: [214, 221, 232],
+      lineWidth: 0.2,
+      textColor: [22, 32, 47],
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: c,
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.1,
+      cellPadding: 2.4,
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    footStyles: {
+      fillColor: [236, 241, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: 7.6,
+      cellPadding: 2.4,
+      lineColor: [180, 192, 210],
+      lineWidth: 0.25,
+    },
+    columnStyles,
+    didParseCell(hookData) {
+      if (hookData.section === 'body' && hookData.column.index === 11 && Number(hookData.cell.raw) > 0) {
+        hookData.cell.styles.textColor = [109, 40, 217];
+        hookData.cell.styles.fontStyle = 'bold';
+      }
     },
   });
 
+  addPageNumbers(doc);
   doc.save('overall-attendance-report.pdf');
 }
 
 export function overallReportXlsx(data, co) {
   const s = data.summary;
+  const totalsRowExcel = [
+    'Total',
+    '',
+    `${s.totalEmployees} Employees`,
+    '',
+    '',
+    s.workingDays,
+    s.present,
+    s.absent,
+    s.casualLeave,
+    s.sickLeave,
+    s.personalLeave,
+    s.govHolidays || 0,
+    s.sundays,
+    s.pctText,
+  ];
+
   const sheetRows = [
     [co?.name || 'Company / Customer Name'],
     [co?.address || ''],
     ['Overall Attendance Report'],
-    ['Selected Date Range', data.rangeLabel],
+    [`Date Range: ${data.rangeLabel}`],
     [],
     [
       'Total Employees',
@@ -334,6 +618,7 @@ export function overallReportXlsx(data, co) {
       'Casual Leave (CL)',
       'Sick Leave (SL)',
       'Personal Leave (PL)',
+      'Gov. Holidays',
       'Overall Sundays',
       'Total Working Days',
       'Overall Attendance %',
@@ -346,6 +631,7 @@ export function overallReportXlsx(data, co) {
       s.casualLeave,
       s.sickLeave,
       s.personalLeave,
+      s.govHolidays || 0,
       s.sundays,
       s.workingDays,
       s.pctText,
@@ -353,24 +639,30 @@ export function overallReportXlsx(data, co) {
     [],
     data.head,
     ...data.rows,
-    data.totalsRow,
+    totalsRowExcel,
   ];
 
   const ws = XLSX.utils.aoa_to_sheet(sheetRows);
-  ws['!cols'] = [
-    { wch: 8 },
-    { wch: 15 },
-    { wch: 24 },
-    { wch: 20 },
-    { wch: 18 },
-    { wch: 14 },
-    { wch: 18 },
-    { wch: 18 },
-    { wch: 16 },
-    { wch: 20 },
-    { wch: 14 },
-    { wch: 20 },
+  const lastCol = Math.max(0, data.head.length - 1);
+  ws['!cols'] = computeExcelColWidths([data.head, ...data.rows, totalsRowExcel], 11, 34);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: lastCol } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: lastCol } },
   ];
+  ws['!rows'] = [
+    { hpt: 24 },
+    { hpt: 18 },
+    { hpt: 20 },
+    { hpt: 16 },
+    { hpt: 8 },
+    { hpt: 22 },
+    { hpt: 20 },
+    { hpt: 10 },
+    { hpt: 26 },
+  ];
+
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Overall Attendance');
   XLSX.writeFile(wb, 'overall-attendance-report.xlsx');

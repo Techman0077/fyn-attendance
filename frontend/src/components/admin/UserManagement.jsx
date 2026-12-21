@@ -9,11 +9,12 @@ const emptyForm = {
   confirm_password: '',
   email: '',
   phone: '',
+  assigned_site: '',
   role_id: '',
   status: 'active',
 };
 
-export default function UserManagement({ users, roles, access, onReload }) {
+export default function UserManagement({ users, roles, employees = [], access, onReload }) {
   const [q, setQ] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -29,9 +30,18 @@ export default function UserManagement({ users, roles, access, onReload }) {
 
   const getUserRole = (u) => u.user_roles?.[0]?.roles || null;
 
+  const availableSites = Array.from(
+    new Set(
+      [
+        ...employees.map((e) => String(e.site || '').trim()),
+        ...users.map((u) => String(u.assigned_site || '').trim()),
+      ].filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
   const filtered = users.filter((u) => {
     const r = getUserRole(u);
-    const hay = `${u.full_name} ${u.username} ${u.email || ''} ${u.phone || ''} ${r?.name || ''}`.toLowerCase();
+    const hay = `${u.full_name} ${u.username} ${u.email || ''} ${u.phone || ''} ${u.assigned_site || ''} ${r?.name || ''}`.toLowerCase();
     if (q && !hay.includes(q.toLowerCase())) return false;
     if (roleFilter && r?.id !== roleFilter) return false;
     if (statusFilter && u.status !== statusFilter) return false;
@@ -57,6 +67,7 @@ export default function UserManagement({ users, roles, access, onReload }) {
       confirm_password: '',
       email: u.email || '',
       phone: u.phone || '',
+      assigned_site: u.assigned_site || '',
       role_id: r?.id || '',
       status: u.status || 'active',
     });
@@ -89,6 +100,7 @@ export default function UserManagement({ users, roles, access, onReload }) {
           password: form.password,
           email: form.email.trim(),
           phone: form.phone.trim(),
+          assigned_site: form.assigned_site.trim(),
           role_id: form.role_id,
           status: form.status,
         });
@@ -100,6 +112,7 @@ export default function UserManagement({ users, roles, access, onReload }) {
           full_name: form.full_name.trim(),
           email: form.email.trim(),
           phone: form.phone.trim(),
+          assigned_site: form.assigned_site.trim(),
           role_id: form.role_id,
           status: form.status,
         });
@@ -222,6 +235,8 @@ export default function UserManagement({ users, roles, access, onReload }) {
               <th>Username</th>
               <th>Email</th>
               <th>Phone</th>
+              <th>Assigned Site</th>
+              <th>Allocated</th>
               <th>Role</th>
               <th>Status</th>
               <th>Actions</th>
@@ -240,6 +255,8 @@ export default function UserManagement({ users, roles, access, onReload }) {
                   <td><code>{u.username}</code></td>
                   <td>{u.email || '-'}</td>
                   <td>{u.phone || '-'}</td>
+                  <td>{u.assigned_site ? <span className="tag holiday">{u.assigned_site}</span> : '-'}</td>
+                  <td className="num-col"><strong>{u.is_super_admin ? 'All' : (u.allocated_count ?? 0)}</strong></td>
                   <td><span className="tag future-pill">{role?.name || 'Unassigned'}</span></td>
                   <td>
                     <span className={`tag ${u.status === 'active' ? 'present' : 'absent'}`}>
@@ -292,7 +309,7 @@ export default function UserManagement({ users, roles, access, onReload }) {
             })}
             {!filtered.length && (
               <tr>
-                <td colSpan="7" className="empty">No users match your filters.</td>
+                <td colSpan="9" className="empty">No users match your filters.</td>
               </tr>
             )}
           </tbody>
@@ -353,6 +370,18 @@ export default function UserManagement({ users, roles, access, onReload }) {
                   <input type="tel" value={form.phone} onChange={(e) => setForm((p) => ({ ...p, phone: e.target.value }))} />
                 </label>
                 <label>
+                  Assigned Warehouse / Site
+                  <input
+                    list="fynsea-site-options"
+                    placeholder="e.g. Chennai Warehouse"
+                    value={form.assigned_site}
+                    onChange={(e) => setForm((p) => ({ ...p, assigned_site: e.target.value }))}
+                  />
+                  <datalist id="fynsea-site-options">
+                    {availableSites.map((s) => <option key={s} value={s} />)}
+                  </datalist>
+                </label>
+                <label>
                   Select Role *
                   <select
                     value={form.role_id}
@@ -404,6 +433,8 @@ export default function UserManagement({ users, roles, access, onReload }) {
               <div className="detail-item"><span>Status</span><strong>{modal.user.status}</strong></div>
               <div className="detail-item"><span>Email</span><strong>{modal.user.email || '-'}</strong></div>
               <div className="detail-item"><span>Phone</span><strong>{modal.user.phone || '-'}</strong></div>
+              <div className="detail-item"><span>Assigned Site</span><strong>{modal.user.assigned_site || '-'}</strong></div>
+              <div className="detail-item"><span>Allocated Employees</span><strong>{modal.user.is_super_admin ? 'All Employees' : (modal.user.allocated_count ?? 0)}</strong></div>
               <div className="detail-item full">
                 <span>Created At</span>
                 <strong>{new Date(modal.user.created_at).toLocaleString()}</strong>

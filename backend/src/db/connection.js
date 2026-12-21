@@ -80,6 +80,17 @@ async function ensureIndexes(db) {
       { key: { emp_id: 1, date: 1 }, unique: true },
       { key: { date: -1 } },
     ]),
+    db.collection('user_employee_allocations').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { user_id: 1, employee_id: 1 }, unique: true },
+      { key: { user_id: 1 } },
+      { key: { employee_id: 1 } },
+    ]),
+    db.collection('government_holidays').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { date: 1, site_key: 1 }, unique: true },
+      { key: { date: -1 } },
+    ]),
   ]);
 }
 

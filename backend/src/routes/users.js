@@ -8,10 +8,12 @@ import { hashPassword, uid } from '../utils/crypto.js';
 const router = Router();
 
 async function listUsersWithRoles() {
-  const [users, userRoles, roles] = await Promise.all([
+  const [users, userRoles, roles, allocations, empCount] = await Promise.all([
     col('users').find({}, { projection: { _id: 0, password_hash: 0 } }).sort({ created_at: -1 }).toArray(),
     col('user_roles').find({}, { projection: { _id: 0 } }).toArray(),
     col('roles').find({}, { projection: { _id: 0 } }).toArray(),
+    col('user_employee_allocations').find({}, { projection: { _id: 0, user_id: 1 } }).toArray(),
+    col('employees').countDocuments(),
   ]);
 
   const roleById = new Map(roles.map((r) => [r.id, r]));
@@ -23,14 +25,22 @@ async function listUsersWithRoles() {
     }
   }
 
+  const allocCountByUser = new Map();
+  for (const a of allocations) {
+    allocCountByUser.set(a.user_id, (allocCountByUser.get(a.user_id) || 0) + 1);
+  }
+
   return users.map((u) => {
     const role = roleByUserId.get(u.id);
+    const isSa = Boolean(u.is_super_admin || role?.is_super_admin);
     return {
       id: u.id,
       username: u.username,
       full_name: u.full_name,
       email: u.email || '',
       phone: u.phone || '',
+      assigned_site: u.assigned_site || '',
+      allocated_count: isSa ? empCount : (allocCountByUser.get(u.id) || 0),
       status: u.status,
       is_super_admin: Boolean(u.is_super_admin),
       is_initial_super_admin: Boolean(u.is_initial_super_admin),
@@ -72,6 +82,7 @@ router.post(
     const password = String(b.password || '');
     const email = String(b.email || '').trim();
     const phone = String(b.phone || '').trim();
+    const assignedSite = String(b.assigned_site || '').trim();
     const roleId = String(b.role_id || '').trim();
     const status = b.status === 'inactive' ? 'inactive' : 'active';
 
@@ -106,6 +117,7 @@ router.post(
       full_name: fullName,
       email,
       phone,
+      assigned_site: assignedSite,
       status,
       is_super_admin: role.is_super_admin ? 1 : 0,
       is_initial_super_admin: 0,
@@ -153,6 +165,7 @@ router.put(
     const fullName = String(b.full_name || '').trim();
     const email = String(b.email || '').trim();
     const phone = String(b.phone || '').trim();
+    const assignedSite = b.assigned_site !== undefined ? String(b.assigned_site || '').trim() : (target.assigned_site || '');
     const status = b.status === 'inactive' ? 'inactive' : 'active';
     const roleId = String(b.role_id || '').trim();
 
@@ -197,6 +210,7 @@ router.put(
           full_name: fullName,
           email,
           phone,
+          assigned_site: assignedSite,
           status,
           is_super_admin: nextIsSa,
           updated_at: now,
@@ -300,6 +314,7 @@ router.delete(
 
     await col('users').deleteOne({ id: userId });
     await col('user_roles').deleteMany({ user_id: userId });
+    await col('user_employee_allocations').deleteMany({ user_id: userId });
     await logActivity({
       userId: req.user.id,
       username: req.user.username,

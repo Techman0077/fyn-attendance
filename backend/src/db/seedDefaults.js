@@ -9,6 +9,8 @@ const PERMISSIONS = [
   ['perm_att_edit', 'attendance.edit', 'Attendance', 'Edit', 'Edit saved attendance', 32],
   ['perm_att_del', 'attendance.delete', 'Attendance', 'Delete', 'Delete attendance records', 33],
   ['perm_att_prev', 'attendance.previous_date', 'Attendance', 'Previous Date', 'Enter & edit previous date attendance', 34],
+  ['perm_hol_view', 'holidays.view', 'Attendance', 'View Holidays', 'View Government Holidays', 35],
+  ['perm_hol_mng', 'holidays.manage', 'Attendance', 'Manage Holidays', 'Add, edit & delete Government Holidays', 36],
   ['perm_cal_view', 'calendar.view', 'Calendar', 'View', 'View attendance calendar', 40],
   ['perm_rep_view', 'reports.view', 'Reports', 'View', 'View reports & overall attendance summary', 50],
   ['perm_rep_pdf', 'reports.pdf', 'Reports', 'Download PDF', 'Download PDF reports', 51],
@@ -51,6 +53,7 @@ const ROLES = [
       'dashboard.view',
       'employees.view', 'employees.add', 'employees.edit', 'employees.delete',
       'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.delete', 'attendance.previous_date',
+      'holidays.view', 'holidays.manage',
       'calendar.view',
       'reports.view', 'reports.pdf', 'reports.excel',
       'idcards.view', 'idcards.download', 'idcards.print',
@@ -68,6 +71,7 @@ const ROLES = [
       'dashboard.view',
       'employees.view', 'employees.add', 'employees.edit',
       'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.previous_date',
+      'holidays.view',
       'calendar.view',
       'reports.view', 'reports.pdf', 'reports.excel',
       'idcards.view', 'idcards.download', 'idcards.print',
@@ -85,6 +89,7 @@ const ROLES = [
       'dashboard.view',
       'employees.view',
       'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.previous_date',
+      'holidays.view',
       'calendar.view',
       'reports.view',
     ],
@@ -96,7 +101,7 @@ const ROLES = [
     description: 'Read-only access to dashboard, calendar, and PDF/Excel attendance reports.',
     is_system: 1,
     is_super_admin: 0,
-    perms: ['dashboard.view', 'calendar.view', 'reports.view', 'reports.pdf', 'reports.excel'],
+    perms: ['dashboard.view', 'calendar.view', 'holidays.view', 'reports.view', 'reports.pdf', 'reports.excel'],
   },
   {
     id: 'role_employee',
@@ -105,7 +110,7 @@ const ROLES = [
     description: 'Basic self-service view access to dashboard and calendar.',
     is_system: 1,
     is_super_admin: 0,
-    perms: ['dashboard.view', 'calendar.view'],
+    perms: ['dashboard.view', 'calendar.view', 'holidays.view'],
   },
 ];
 
@@ -418,6 +423,24 @@ export async function seedDefaults(db) {
     const rpCount = await rpCol.countDocuments({ role_id: dbRole.id });
     if (rpCount === 0 || dbRole.is_super_admin === 1 || dbRole.is_super_admin === true) {
       for (const k of r.perms) {
+        const pid = permIdByKey.get(k);
+        if (pid) {
+          rpOps.push({
+            updateOne: {
+              filter: { role_id: dbRole.id, permission_id: pid },
+              update: { $setOnInsert: { role_id: dbRole.id, permission_id: pid } },
+              upsert: true,
+            },
+          });
+        }
+      }
+    } else {
+      // Non-destructively ensure new holiday permissions are added to existing default roles
+      const newPermKeys = dbRole.slug === 'admin'
+        ? ['holidays.view', 'holidays.manage']
+        : ['holidays.view'];
+      for (const k of newPermKeys) {
+        if (!r.perms.includes(k)) continue;
         const pid = permIdByKey.get(k);
         if (pid) {
           rpOps.push({

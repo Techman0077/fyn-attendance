@@ -20,6 +20,8 @@ export const PERMISSION_GROUPS = [
       { key: 'attendance.edit', label: 'Edit Attendance' },
       { key: 'attendance.delete', label: 'Delete Attendance' },
       { key: 'attendance.previous_date', label: 'Previous Date Attendance Access' },
+      { key: 'holidays.view', label: 'View Government Holidays' },
+      { key: 'holidays.manage', label: 'Manage Government Holidays' },
     ],
   },
   {

@@ -9,6 +9,8 @@ import settingsRoutes from './routes/settings.js';
 import rolesRoutes from './routes/roles.js';
 import usersRoutes from './routes/users.js';
 import logsRoutes from './routes/logs.js';
+import allocationsRoutes from './routes/allocations.js';
+import holidaysRoutes from './routes/holidays.js';
 
 const app = express();
 
@@ -45,6 +47,8 @@ app.use('/api/settings', settingsRoutes);
 app.use('/api/roles', rolesRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/logs', logsRoutes);
+app.use('/api/allocations', allocationsRoutes);
+app.use('/api/holidays', holidaysRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);

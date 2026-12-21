@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 
-export const STATUS = ['Present', 'Absent / LOP', 'Casual Leave', 'Sick Leave', 'Personal Leave', 'Sunday'];
+export const STATUS = ['Present', 'Absent / LOP', 'Casual Leave', 'Sick Leave', 'Personal Leave', 'Sunday', 'Government Holiday'];
 export const STATUS_META = [
   { value: 'Present', code: 'P', label: 'P – Present', short: 'Present', cat: 'present' },
   { value: 'Absent / LOP', code: 'A', label: 'A – Absent / LOP', short: 'Absent / LOP', cat: 'absent' },
@@ -8,9 +8,43 @@ export const STATUS_META = [
   { value: 'Sick Leave', code: 'SL', label: 'SL – Sick Leave', short: 'Sick Leave', cat: 'leave' },
   { value: 'Personal Leave', code: 'PL', label: 'PL – Personal Leave', short: 'Personal Leave', cat: 'leave' },
   { value: 'Sunday', code: 'SUN', label: 'Sunday', short: 'Sunday', cat: 'sunday' },
+  { value: 'Government Holiday', code: 'GH', label: 'GH – Government Holiday', short: 'Gov. Holiday', cat: 'holiday' },
 ];
 export const statusLabel = (s) => STATUS_META.find((m) => m.value === s)?.label || s;
-export const cat = (s) => s === 'Present' ? 'present' : s === 'Absent / LOP' ? 'absent' : s === 'Sunday' ? 'sunday' : 'leave';
+export const statusShortCode = (s) => STATUS_META.find((m) => m.value === s)?.code || '';
+export const cat = (s) => {
+  if (s === 'Present') return 'present';
+  if (s === 'Absent / LOP') return 'absent';
+  if (s === 'Sunday') return 'sunday';
+  if (s === 'Government Holiday') return 'holiday';
+  return 'leave';
+};
+
+export function normalizeSiteValue(site) {
+  const s = String(site || '').trim();
+  if (!s || s.toUpperCase() === 'ALL' || s.toLowerCase() === 'all sites') return 'all';
+  return s.toLowerCase();
+}
+
+export function holidayAppliesToSite(holiday, site) {
+  if (!holiday) return false;
+  const hKey = normalizeSiteValue(holiday.site);
+  if (hKey === 'all') return true;
+  return hKey === normalizeSiteValue(site);
+}
+
+export function findHolidayForEmpDate(holidays, emp, date) {
+  if (!Array.isArray(holidays) || !holidays.length || !date) return null;
+  const matches = holidays.filter((h) => h.date === date && holidayAppliesToSite(h, emp?.site));
+  if (!matches.length) return null;
+  // Prefer site-specific holiday over global ALL holiday
+  return matches.find((h) => normalizeSiteValue(h.site) !== 'all') || matches[0];
+}
+
+export function findHolidaysOnDate(holidays, date) {
+  if (!Array.isArray(holidays) || !date) return [];
+  return holidays.filter((h) => h.date === date);
+}
 export const pad = (n) => String(n).padStart(2, '0');
 export const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const today = () => ymd(new Date());

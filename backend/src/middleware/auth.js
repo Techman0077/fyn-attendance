@@ -1,6 +1,37 @@
 import { col } from '../db/connection.js';
 import { verifyToken } from '../utils/crypto.js';
 
+export async function getAllocatedEmployeeIds(userId) {
+  const rows = await col('user_employee_allocations')
+    .find({ user_id: userId }, { projection: { _id: 0, employee_id: 1 } })
+    .toArray();
+  return new Set(rows.map((r) => r.employee_id));
+}
+
+export async function getAccessibleSitesForUser(user) {
+  const sites = new Set();
+  const assigned = String(user?.assigned_site || '').trim().toLowerCase();
+  if (assigned) sites.add(assigned);
+
+  const allocIds = await getAllocatedEmployeeIds(user.id);
+  if (allocIds.size > 0) {
+    const emps = await col('employees')
+      .find({ id: { $in: [...allocIds] } }, { projection: { _id: 0, site: 1 } })
+      .toArray();
+    for (const e of emps) {
+      const s = String(e.site || '').trim().toLowerCase();
+      if (s) sites.add(s);
+    }
+  }
+  return sites;
+}
+
+export function isEmployeeAccessible(req, employeeId) {
+  if (req.access?.is_super_admin) return true;
+  if (!employeeId) return false;
+  return Boolean(req.allocatedEmployeeIds?.has(employeeId));
+}
+
 export async function buildUserAccess(userId) {
   const user = await col('users').findOne(
     { id: userId },
@@ -37,6 +68,10 @@ export async function buildUserAccess(userId) {
     }
   }
 
+  const allocatedCount = isSuperAdmin
+    ? await col('employees').countDocuments()
+    : await col('user_employee_allocations').countDocuments({ user_id: userId });
+
   return {
     profile: {
       id: user.id,
@@ -44,6 +79,8 @@ export async function buildUserAccess(userId) {
       full_name: user.full_name,
       email: user.email || '',
       phone: user.phone || '',
+      assigned_site: user.assigned_site || '',
+      allocated_count: allocatedCount,
       status: user.status,
       is_super_admin: Boolean(user.is_super_admin),
       is_initial_super_admin: Boolean(user.is_initial_super_admin),
@@ -82,6 +119,9 @@ export async function requireAuth(req, res, next) {
     req.access = access;
     req.user = access.profile;
     req.permSet = new Set(access.permissions);
+    req.allocatedEmployeeIds = access.is_super_admin
+      ? null
+      : await getAllocatedEmployeeIds(access.profile.id);
     next();
   } catch (err) {
     next(err);

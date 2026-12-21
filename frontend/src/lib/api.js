@@ -298,3 +298,63 @@ export async function fetchActivityLogs({ moduleFilter = '', usernameFilter = ''
   const res = await apiRequest(`/api/logs?${params.toString()}`);
   return res.logs || [];
 }
+
+// ============================================================================
+// EMPLOYEE ALLOCATION (SUPER ADMIN)
+// ============================================================================
+export async function fetchAllocations() {
+  return apiRequest('/api/allocations');
+}
+
+export async function saveUserAllocations(userId, employeeIds) {
+  return apiRequest(`/api/allocations/user/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ employeeIds }),
+  });
+}
+
+export async function assignOrTransferEmployees({ userId, employeeIds, transfer = false, updateSite = false, site = '' }) {
+  return apiRequest('/api/allocations/assign', {
+    method: 'POST',
+    body: JSON.stringify({ userId, employeeIds, transfer, updateSite, site }),
+  });
+}
+
+export async function unallocateEmployee(userId, employeeId) {
+  return apiRequest(
+    `/api/allocations?userId=${encodeURIComponent(userId)}&employeeId=${encodeURIComponent(employeeId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+// ============================================================================
+// GOVERNMENT HOLIDAYS
+// ============================================================================
+export async function fetchHolidays({ month = '', site = '' } = {}) {
+  const params = new URLSearchParams();
+  if (month) params.set('month', month);
+  if (site) params.set('site', site);
+  const qs = params.toString();
+  const res = await apiRequest(`/api/holidays${qs ? `?${qs}` : ''}`);
+  return res.holidays || [];
+}
+
+export async function createHoliday({ date, name, site }) {
+  const res = await apiRequest('/api/holidays', {
+    method: 'POST',
+    body: JSON.stringify({ date, name, site }),
+  });
+  return res.holiday;
+}
+
+export async function updateHoliday(id, { date, name, site }) {
+  const res = await apiRequest(`/api/holidays/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ date, name, site }),
+  });
+  return res.holiday;
+}
+
+export async function deleteHoliday(id) {
+  return apiRequest(`/api/holidays/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}

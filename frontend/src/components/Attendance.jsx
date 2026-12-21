@@ -1,10 +1,17 @@
 import { useState, useEffect, useMemo } from 'react';
-import { STATUS_META, statusLabel, today, ymd, isSundayDate, uid, cat } from '../utils.js';
-import { upsertAttendanceBatch, deleteAttendanceRecord, deleteAttendanceByEmpDate } from '../lib/api.js';
+import { STATUS_META, statusLabel, today, ymd, isSundayDate, uid, cat, findHolidaysOnDate, findHolidayForEmpDate } from '../utils.js';
+import {
+  upsertAttendanceBatch,
+  deleteAttendanceRecord,
+  deleteAttendanceByEmpDate,
+  createHoliday,
+  updateHoliday,
+  deleteHoliday,
+} from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
-import { CheckIcon, EditIcon, TrashIcon } from './Icons.jsx';
+import { CheckIcon, EditIcon, TrashIcon, CalendarIcon } from './Icons.jsx';
 
-export default function Attendance({ employees, attendance, setAttendance, access, systemConfig }) {
+export default function Attendance({ employees, attendance, setAttendance, holidays = [], setHolidays, access, systemConfig }) {
   const defaultIn = systemConfig?.defaultInTime || '09:00';
   const defaultOut = systemConfig?.defaultOutTime || '18:00';
 
@@ -12,6 +19,9 @@ export default function Attendance({ employees, attendance, setAttendance, acces
   const canEdit = hasPerm(access, 'attendance.edit');
   const canDelete = hasPerm(access, 'attendance.delete');
   const canPrevDate = hasPerm(access, 'attendance.previous_date');
+  const canManageHolidays = Boolean(access?.is_super_admin || hasPerm(access, 'holidays.manage'));
+  const isSuperAdmin = Boolean(access?.is_super_admin);
+  const userAssignedSite = access?.profile?.assigned_site || '';
 
   const [selectedDate, setSelectedDate] = useState(today());
   const [mode, setMode] = useState('bulk');
@@ -25,6 +35,34 @@ export default function Attendance({ employees, attendance, setAttendance, acces
   const [indMsg, setIndMsg] = useState('');
   const [indErr, setIndErr] = useState('');
   const [q, setQ] = useState('');
+
+  // Government Holiday form state
+  const [holForm, setHolForm] = useState({
+    id: '',
+    date: today(),
+    name: '',
+    site: isSuperAdmin ? 'ALL' : (userAssignedSite || 'ALL'),
+  });
+  const [holMsg, setHolMsg] = useState('');
+  const [holErr, setHolErr] = useState('');
+  const [holBusy, setHolBusy] = useState(false);
+
+  const availableSites = useMemo(() => {
+    const s = new Set();
+    employees.forEach((e) => {
+      if (e.site && String(e.site).trim()) s.add(String(e.site).trim());
+    });
+    holidays.forEach((h) => {
+      if (h.site && h.site !== 'ALL' && String(h.site).trim()) s.add(String(h.site).trim());
+    });
+    if (userAssignedSite) s.add(userAssignedSite);
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [employees, holidays, userAssignedSite]);
+
+  const holidaysOnSelectedDate = useMemo(
+    () => findHolidaysOnDate(holidays, selectedDate),
+    [holidays, selectedDate]
+  );
 
   const t = today();
   const yesterday = useMemo(() => {
@@ -251,9 +289,83 @@ export default function Attendance({ employees, attendance, setAttendance, acces
     }
   };
 
+  const handleSaveHoliday = async (e) => {
+    e.preventDefault();
+    setHolErr('');
+    setHolMsg('');
+    if (!holForm.date) return setHolErr('Please select a holiday date.');
+    if (!holForm.name.trim()) return setHolErr('Please enter a holiday name.');
+    const targetSite = String(holForm.site || (isSuperAdmin ? 'ALL' : userAssignedSite)).trim();
+    if (!targetSite) return setHolErr('Please select a warehouse/site.');
+
+    setHolBusy(true);
+    try {
+      if (holForm.id) {
+        const updated = await updateHoliday(holForm.id, {
+          date: holForm.date,
+          name: holForm.name.trim(),
+          site: targetSite,
+        });
+        setHolidays?.((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
+        setHolMsg(`Updated Government Holiday "${updated.name}" (${updated.date}).`);
+      } else {
+        const created = await createHoliday({
+          date: holForm.date,
+          name: holForm.name.trim(),
+          site: targetSite,
+        });
+        setHolidays?.((prev) =>
+          [...prev, created].sort((a, b) => b.date.localeCompare(a.date))
+        );
+        setHolMsg(`Saved Government Holiday "${created.name}" on ${created.date} (${created.site === 'ALL' ? 'All Sites' : created.site}).`);
+      }
+      setHolForm({
+        id: '',
+        date: selectedDate,
+        name: '',
+        site: isSuperAdmin ? 'ALL' : (userAssignedSite || 'ALL'),
+      });
+    } catch (error) {
+      setHolErr(error?.message || 'Could not save Government Holiday.');
+    } finally {
+      setHolBusy(false);
+    }
+  };
+
+  const handleEditHoliday = (h) => {
+    setHolErr('');
+    setHolMsg('');
+    setHolForm({
+      id: h.id,
+      date: h.date,
+      name: h.name,
+      site: h.site || 'ALL',
+    });
+  };
+
+  const handleDeleteHoliday = async (h) => {
+    if (!confirm(`Delete Government Holiday "${h.name}" on ${h.date} (${h.site === 'ALL' ? 'All Sites' : h.site})?`)) return;
+    setHolErr('');
+    setHolMsg('');
+    setHolBusy(true);
+    try {
+      await deleteHoliday(h.id);
+      setHolidays?.((prev) => prev.filter((x) => x.id !== h.id));
+      if (holForm.id === h.id) {
+        setHolForm({ id: '', date: selectedDate, name: '', site: isSuperAdmin ? 'ALL' : (userAssignedSite || 'ALL') });
+      }
+      setHolMsg(`Deleted Government Holiday "${h.name}".`);
+    } catch (error) {
+      setHolErr(error?.message || 'Could not delete Government Holiday.');
+    } finally {
+      setHolBusy(false);
+    }
+  };
+
   const emp = (id) => employees.find((e) => e.id === id);
   const selectedIndEmp = indEmpId ? emp(indEmpId) : null;
   const savedIndRecord = indEmpId ? dateRecordMap[indEmpId] : null;
+  const selectedIndHoliday = selectedIndEmp ? findHolidayForEmpDate(holidays, selectedIndEmp, selectedDate) : null;
 
   const dateStats = useMemo(() => {
     const recs = Object.values(dateRecordMap);
@@ -263,6 +375,7 @@ export default function Attendance({ employees, attendance, setAttendance, acces
       absent: recs.filter((r) => r.status === 'Absent / LOP').length,
       leave: recs.filter((r) => cat(r.status) === 'leave').length,
       sunday: recs.filter((r) => r.status === 'Sunday').length,
+      holiday: recs.filter((r) => r.status === 'Government Holiday').length,
     };
   }, [dateRecordMap]);
 
@@ -300,6 +413,7 @@ export default function Attendance({ employees, attendance, setAttendance, acces
           {selectedDate === t && <span className="tag present">Today</span>}
           {isPast && <span className="tag leave">Previous Date</span>}
           {isSun && <span className="tag sunday">Sunday</span>}
+          {holidaysOnSelectedDate.length > 0 && <span className="tag holiday">Gov. Holiday</span>}
           {isFuture && <span className="tag future-pill">Future Date</span>}
         </div>
       </div>
@@ -324,6 +438,15 @@ export default function Attendance({ employees, attendance, setAttendance, acces
           >
             Option 2: Individual Employee Attendance
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'holidays'}
+            className={mode === 'holidays' ? 'tab-btn active' : 'tab-btn'}
+            onClick={() => { setMode('holidays'); setHolMsg(''); setHolErr(''); }}
+          >
+            Option 3: Government Holiday ({holidays.length})
+          </button>
         </div>
 
         <div className="att-mini-stats">
@@ -333,12 +456,21 @@ export default function Attendance({ employees, attendance, setAttendance, acces
           <span className="c-absent">A: <strong>{dateStats.absent}</strong></span>
           <span className="c-leave">Leave: <strong>{dateStats.leave}</strong></span>
           <span className="c-sunday">Sun: <strong>{dateStats.sunday}</strong></span>
+          <span className="c-holiday">GH: <strong>{dateStats.holiday}</strong></span>
         </div>
       </div>
 
       {prevBlocked && (
         <div className="alert">
           Your role does not have Previous Date Attendance permission. Viewing saved records only.
+        </div>
+      )}
+
+      {holidaysOnSelectedDate.length > 0 && (
+        <div className="holiday-banner">
+          <strong>Government Holiday on {selectedDate}:</strong>{' '}
+          {holidaysOnSelectedDate.map((h) => `${h.name} (${h.site === 'ALL' ? 'All Sites' : h.site})`).join(' • ')}
+          {' '}— excluded from working days &amp; Absent/LOP.
         </div>
       )}
 
@@ -371,6 +503,11 @@ export default function Attendance({ employees, attendance, setAttendance, acces
                 {isSun && employees.length > 0 && (
                   <button type="button" className="btn-sm" onClick={() => markUnmarkedBulk('Sunday')}>
                     Mark Unmarked as Sunday
+                  </button>
+                )}
+                {holidaysOnSelectedDate.length > 0 && employees.length > 0 && (
+                  <button type="button" className="btn-sm holiday-btn" onClick={() => markUnmarkedBulk('Government Holiday')}>
+                    Mark Unmarked as Gov. Holiday
                   </button>
                 )}
                 <button type="button" className="primary btn-icon" onClick={saveAllBulk} disabled={!employees.length || busy}>
@@ -564,7 +701,13 @@ export default function Attendance({ employees, attendance, setAttendance, acces
                 </button>
               </div>
 
-              <div className="ind-section-label">Leave &amp; Sunday Options</div>
+              <div className="ind-section-label">Leave, Sunday &amp; Government Holiday Options</div>
+              {selectedIndHoliday && (
+                <div className="holiday-banner" style={{ marginBottom: 10 }}>
+                  Applicable holiday for <strong>{selectedIndEmp.site || 'this site'}</strong>:{' '}
+                  <strong>{selectedIndHoliday.name}</strong> ({selectedIndHoliday.date})
+                </div>
+              )}
               <div className="other-status-grid">
                 {STATUS_META.filter((s) => s.value !== 'Present' && s.value !== 'Absent / LOP').map((s) => (
                   <button
@@ -626,6 +769,140 @@ export default function Attendance({ employees, attendance, setAttendance, acces
           ) : (
             <p className="empty">Choose an employee above to mark or update attendance for {selectedDate}.</p>
           )}
+        </div>
+      )}
+
+      {mode === 'holidays' && (
+        <div className="panel">
+          <div className="bar">
+            <div>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <CalendarIcon size={18} /> Government Holiday Management
+              </h3>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Manually declare Government Holidays per site or for all sites. Holidays are shown in purple on calendars, excluded from working days, and never counted as Absent/LOP.
+              </p>
+            </div>
+          </div>
+
+          {canManageHolidays ? (
+            <form onSubmit={handleSaveHoliday} className="holiday-form-box">
+              <div className="form">
+                <label>
+                  Holiday Date *
+                  <input
+                    type="date"
+                    required
+                    value={holForm.date}
+                    onChange={(e) => setHolForm((p) => ({ ...p, date: e.target.value }))}
+                  />
+                </label>
+                <label>
+                  Holiday Name *
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Christmas, Pongal, Independence Day"
+                    value={holForm.name}
+                    onChange={(e) => setHolForm((p) => ({ ...p, name: e.target.value }))}
+                  />
+                </label>
+                <label>
+                  Warehouse / Site *
+                  <select
+                    value={holForm.site}
+                    disabled={!isSuperAdmin && Boolean(userAssignedSite)}
+                    onChange={(e) => setHolForm((p) => ({ ...p, site: e.target.value }))}
+                  >
+                    {isSuperAdmin && <option value="ALL">All Sites</option>}
+                    {availableSites.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Status
+                  <input type="text" readOnly value="Government Holiday" />
+                </label>
+              </div>
+              {holErr && <div className="alert">{holErr}</div>}
+              {holMsg && <div className="ok-banner">{holMsg}</div>}
+              <div className="row-end">
+                {holForm.id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHolErr('');
+                      setHolForm({ id: '', date: selectedDate, name: '', site: isSuperAdmin ? 'ALL' : (userAssignedSite || 'ALL') });
+                    }}
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+                <button type="submit" className="primary btn-icon holiday-submit-btn" disabled={holBusy}>
+                  <CheckIcon /> {holBusy ? 'Saving...' : holForm.id ? 'Update Holiday' : 'Save Government Holiday'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="info-banner">
+              You have view-only access to Government Holidays. Only authorized Admin and Super Admin users can add, edit, or delete holidays.
+            </div>
+          )}
+
+          <div className="tablewrap" style={{ marginTop: 16 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Holiday Name</th>
+                  <th>Site / Warehouse</th>
+                  <th>Status</th>
+                  {canManageHolidays && <th>Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {holidays.map((h) => {
+                  const canEditThis =
+                    isSuperAdmin ||
+                    (canManageHolidays &&
+                      h.site !== 'ALL' &&
+                      (!userAssignedSite || h.site.toLowerCase() === userAssignedSite.toLowerCase()));
+                  return (
+                    <tr key={h.id}>
+                      <td><strong>{h.date}</strong></td>
+                      <td>{h.name}</td>
+                      <td>{h.site === 'ALL' ? 'All Sites' : h.site}</td>
+                      <td><span className="tag holiday">Government Holiday</span></td>
+                      {canManageHolidays && (
+                        <td className="actions">
+                          {canEditThis ? (
+                            <div className="action-group">
+                              <button type="button" className="btn-sm btn-icon" onClick={() => handleEditHoliday(h)}>
+                                <EditIcon size={14} /> Edit
+                              </button>
+                              <button type="button" className="btn-sm btn-icon danger" disabled={holBusy} onClick={() => handleDeleteHoliday(h)}>
+                                <TrashIcon size={14} /> Delete
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="muted">Super Admin only</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {!holidays.length && (
+                  <tr>
+                    <td colSpan={canManageHolidays ? 5 : 4} className="empty">
+                      No Government Holidays declared yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
