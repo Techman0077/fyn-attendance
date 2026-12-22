@@ -1,50 +1,78 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { col, nowSqlDateTime, parseJsonField } from '../db/connection.js';
+import { col, escapeRegex, nowSqlDateTime, parseJsonField } from '../db/connection.js';
 import { requireAuth, requireSuperAdmin } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
-import { safeEqual, uid } from '../utils/crypto.js';
+import { safeEqual, shortId, uid } from '../utils/crypto.js';
 
 const router = Router();
 
-export const DEFAULT_QR_VISIBLE_FIELDS = {
+// Form fields that Super Admin can toggle ON/OFF for the QR New Employee Registration Form
+// Note: CTC is NEVER included on the public QR registration form.
+export const DEFAULT_QR_FORM_FIELDS = {
   photo: true,
-  code: true,
   name: true,
   designation: true,
   site: true,
   contact: true,
   emergency: true,
   blood: true,
-  address: false,
-  ctc: false,
+  address: true,
 };
 
 function generateQrToken() {
   return crypto.randomBytes(18).toString('base64url');
 }
 
-function sanitizeVisibleFields(raw) {
+function sanitizeFormFields(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const clean = {};
-  for (const [key, defVal] of Object.entries(DEFAULT_QR_VISIBLE_FIELDS)) {
+  for (const [key, defVal] of Object.entries(DEFAULT_QR_FORM_FIELDS)) {
     clean[key] = src[key] !== undefined ? Boolean(src[key]) : defVal;
   }
+  // Employee Name is always required for creating an employee record
+  clean.name = true;
   return clean;
 }
 
 function sanitizeCustomFields(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
-    .slice(0, 30)
+    .slice(0, 25)
     .map((item) => ({
       id: String(item?.id || uid()).trim(),
       label: String(item?.label || '').trim().slice(0, 80),
-      value: String(item?.value || '').trim().slice(0, 300),
+      placeholder: String(item?.placeholder || '').trim().slice(0, 120),
+      type: ['text', 'number', 'date', 'tel', 'email', 'textarea'].includes(item?.type) ? item.type : 'text',
+      required: Boolean(item?.required),
       enabled: item?.enabled !== false,
     }))
-    .filter((item) => item.label || item.value);
+    .filter((item) => item.label);
+}
+
+async function generateNextEmployeeCode() {
+  const rows = await col('employees').find({}, { projection: { _id: 0, code: 1 } }).toArray();
+  let maxNum = 0;
+  let prefix = 'FYN';
+  for (const r of rows) {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(String(r.code || '').trim());
+    if (m) {
+      const n = Number(m[2]);
+      if (n > maxNum) {
+        maxNum = n;
+        prefix = m[1].toUpperCase();
+      }
+    }
+  }
+  let nextNum = maxNum + 1;
+  let candidate = `${prefix}${String(nextNum).padStart(3, '0')}`;
+  const existingSet = new Set(rows.map((r) => String(r.code || '').trim().toLowerCase()));
+  while (existingSet.has(candidate.toLowerCase())) {
+    nextNum += 1;
+    candidate = `${prefix}${String(nextNum).padStart(3, '0')}`;
+  }
+  return candidate;
 }
 
 async function getOrInitQrConfig() {
@@ -54,9 +82,10 @@ async function getOrInitQrConfig() {
     return {
       token: existing.token,
       enabled: existing.enabled !== false,
-      title: String(existing.title || 'Employee Details Portal').trim(),
-      subtitle: String(existing.subtitle || 'Verified Employee Directory').trim(),
-      visible_fields: sanitizeVisibleFields(existing.visible_fields),
+      title: String(existing.title || 'New Employee Registration').trim(),
+      subtitle: String(existing.subtitle || 'Please fill in your details carefully and submit.').trim(),
+      default_site: String(existing.default_site || '').trim(),
+      form_fields: sanitizeFormFields(existing.form_fields || existing.visible_fields),
       custom_fields: sanitizeCustomFields(existing.custom_fields),
       updated_at: existing.updated_at || nowSqlDateTime(),
     };
@@ -65,9 +94,10 @@ async function getOrInitQrConfig() {
   const created = {
     token: generateQrToken(),
     enabled: true,
-    title: 'Employee Details Portal',
-    subtitle: 'Verified Employee Directory',
-    visible_fields: { ...DEFAULT_QR_VISIBLE_FIELDS },
+    title: 'New Employee Registration',
+    subtitle: 'Please fill in your details carefully and submit.',
+    default_site: '',
+    form_fields: { ...DEFAULT_QR_FORM_FIELDS },
     custom_fields: [],
     updated_at: nowSqlDateTime(),
   };
@@ -86,11 +116,15 @@ router.get(
   requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const qr_config = await getOrInitQrConfig();
-    res.json({ qr_config });
+    const empRows = await col('employees').find({}, { projection: { _id: 0, site: 1 } }).toArray();
+    const sites = [...new Set(empRows.map((e) => String(e.site || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b)
+    );
+    res.json({ qr_config, sites });
   })
 );
 
-// Super Admin ONLY: update visible fields, custom manual fields, title/subtitle, or enabled flag (token stays PERMANENT)
+// Super Admin ONLY: update registration form fields & custom manual fields (token stays PERMANENT)
 router.put(
   '/config',
   requireAuth,
@@ -100,11 +134,12 @@ router.put(
     const b = req.body || {};
 
     const next = {
-      token: cur.token, // NEVER changed on normal save -> QR code stays permanent!
+      token: cur.token, // PERMANENT token — never changes on save!
       enabled: b.enabled !== undefined ? Boolean(b.enabled) : cur.enabled,
-      title: String(b.title ?? cur.title).trim().slice(0, 100) || 'Employee Details Portal',
+      title: String(b.title ?? cur.title).trim().slice(0, 100) || 'New Employee Registration',
       subtitle: String(b.subtitle ?? cur.subtitle).trim().slice(0, 200),
-      visible_fields: b.visible_fields !== undefined ? sanitizeVisibleFields(b.visible_fields) : cur.visible_fields,
+      default_site: String(b.default_site ?? cur.default_site).trim().slice(0, 100),
+      form_fields: b.form_fields !== undefined ? sanitizeFormFields(b.form_fields) : cur.form_fields,
       custom_fields: b.custom_fields !== undefined ? sanitizeCustomFields(b.custom_fields) : cur.custom_fields,
       updated_at: nowSqlDateTime(),
     };
@@ -117,12 +152,13 @@ router.put(
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
-      action: 'Permanent QR Settings Updated',
-      module: 'QR Directory',
+      action: 'Permanent QR Form Updated',
+      module: 'QR Registration',
       details: {
         enabled: next.enabled,
-        visible_fields: next.visible_fields,
+        form_fields: next.form_fields,
         custom_field_count: next.custom_fields.length,
+        default_site: next.default_site || null,
       },
     });
 
@@ -152,7 +188,7 @@ router.post(
       userId: req.user.id,
       username: req.user.username,
       action: 'Permanent QR Token Regenerated',
-      module: 'QR Directory',
+      module: 'QR Registration',
       details: { note: 'Previous QR code invalidated' },
     });
 
@@ -160,7 +196,7 @@ router.post(
   })
 );
 
-// PUBLIC endpoint opened when scanning the permanent QR code (returns ONLY enabled fields)
+// PUBLIC GET: Returns ONLY the registration form schema (NEVER returns existing employee details!)
 router.get(
   '/public/:token',
   asyncHandler(async (req, res) => {
@@ -175,10 +211,10 @@ router.get(
       return res.status(404).json({ error: 'QR code not found or no longer valid.' });
     }
     if (qrCfg.enabled === false) {
-      return res.status(403).json({ error: 'This QR code is currently disabled by the Super Admin.' });
+      return res.status(403).json({ error: 'This QR registration form is currently paused by the Super Admin.' });
     }
 
-    const vf = sanitizeVisibleFields(qrCfg.visible_fields);
+    const form_fields = sanitizeFormFields(qrCfg.form_fields || qrCfg.visible_fields);
     const brandingRaw = parseJsonField(s?.branding, {});
     const branding = {
       appName: brandingRaw.appName || 'Attendance Management System',
@@ -188,46 +224,144 @@ router.get(
       idCardColor: brandingRaw.idCardColor || '#1d4ed8',
     };
 
-    // Build strict MongoDB projection so hidden fields are never even read or returned
-    const projection = { _id: 0, id: 1 };
-    for (const [field, visible] of Object.entries(vf)) {
-      if (visible) projection[field] = 1;
+    let sites = [];
+    if (form_fields.site) {
+      const empSites = await col('employees').find({}, { projection: { _id: 0, site: 1 } }).toArray();
+      const siteSet = new Set(empSites.map((e) => String(e.site || '').trim()).filter(Boolean));
+      if (qrCfg.default_site) siteSet.add(String(qrCfg.default_site).trim());
+      sites = [...siteSet].sort((a, b) => a.localeCompare(b));
     }
-
-    const rawEmps = await col('employees')
-      .find({}, { projection })
-      .sort({ code: 1, name: 1 })
-      .toArray();
-
-    const employees = rawEmps.map((e) => {
-      const out = { id: e.id };
-      if (vf.photo) out.photo = e.photo || '';
-      if (vf.code) out.code = e.code || '';
-      if (vf.name) out.name = e.name || '';
-      if (vf.designation) out.designation = e.designation || '';
-      if (vf.site) out.site = e.site || '';
-      if (vf.contact) out.contact = e.contact || '';
-      if (vf.emergency) out.emergency = e.emergency || '';
-      if (vf.blood) out.blood = e.blood || '';
-      if (vf.address) out.address = e.address || '';
-      if (vf.ctc) out.ctc = Number(e.ctc || 0);
-      return out;
-    });
-
-    const sites = vf.site
-      ? [...new Set(employees.map((e) => String(e.site || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
-      : [];
 
     const custom_fields = sanitizeCustomFields(qrCfg.custom_fields).filter((f) => f.enabled);
 
     res.json({
-      title: String(qrCfg.title || 'Employee Details Portal'),
+      title: String(qrCfg.title || 'New Employee Registration'),
       subtitle: String(qrCfg.subtitle || ''),
+      default_site: String(qrCfg.default_site || ''),
       branding,
-      visible_fields: vf,
+      form_fields,
       custom_fields,
       sites,
-      employees,
+    });
+  })
+);
+
+// PUBLIC POST: New employee submits their own details via permanent QR code
+router.post(
+  '/public/:token/submit',
+  asyncHandler(async (req, res) => {
+    const supplied = String(req.params.token || '').trim();
+    if (!supplied || supplied.length < 16) {
+      return res.status(404).json({ error: 'Invalid QR code.' });
+    }
+
+    const s = await col('app_settings').findOne({ id: 'global' }, { projection: { _id: 0 } });
+    const qrCfg = parseJsonField(s?.qr_config, null);
+    if (!qrCfg?.token || !safeEqual(supplied, qrCfg.token)) {
+      return res.status(404).json({ error: 'QR code not found or no longer valid.' });
+    }
+    if (qrCfg.enabled === false) {
+      return res.status(403).json({ error: 'This QR registration form is currently paused by the Super Admin.' });
+    }
+
+    const ff = sanitizeFormFields(qrCfg.form_fields || qrCfg.visible_fields);
+    const activeCustomFields = sanitizeCustomFields(qrCfg.custom_fields).filter((f) => f.enabled);
+    const b = req.body || {};
+
+    const name = String(b.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Full Name is required.' });
+
+    const contact = ff.contact ? String(b.contact || '').trim() : '';
+    const emergency = ff.emergency ? String(b.emergency || '').trim() : '';
+    if (contact && !/^[+\d][\d\s-]{6,14}$/.test(contact)) {
+      return res.status(400).json({ error: 'Please enter a valid Contact Number.' });
+    }
+    if (emergency && !/^[+\d][\d\s-]{6,14}$/.test(emergency)) {
+      return res.status(400).json({ error: 'Please enter a valid Emergency Contact Number.' });
+    }
+
+    const site = ff.site
+      ? String(b.site || qrCfg.default_site || '').trim()
+      : String(qrCfg.default_site || '').trim();
+    const designation = ff.designation ? String(b.designation || '').trim() : '';
+    const blood = ff.blood ? String(b.blood || '').trim() : '';
+    const address = ff.address ? String(b.address || '').trim() : '';
+
+    // Allow safe base64 image data URL only (capped size)
+    let photo = '';
+    if (ff.photo && typeof b.photo === 'string' && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(b.photo)) {
+      if (b.photo.length <= 2_500_000) {
+        photo = b.photo;
+      }
+    }
+
+    // Validate & collect enabled custom manual fields
+    const submittedCustom = b.custom_details && typeof b.custom_details === 'object' ? b.custom_details : {};
+    const custom_details = {};
+    for (const cf of activeCustomFields) {
+      const val = String(submittedCustom[cf.label] ?? submittedCustom[cf.id] ?? '').trim().slice(0, 500);
+      if (cf.required && !val) {
+        return res.status(400).json({ error: `${cf.label} is required.` });
+      }
+      if (val) {
+        custom_details[cf.label] = val;
+      }
+    }
+
+    // Prevent accidental duplicate submission (same name + same contact)
+    if (contact) {
+      const dup = await col('employees').findOne(
+        { name: { $regex: `^${escapeRegex(name)}$`, $options: 'i' }, contact },
+        { projection: { _id: 0, code: 1 } }
+      );
+      if (dup) {
+        return res.status(409).json({
+          error: `An employee with this name and contact number is already registered (ID: ${dup.code}).`,
+        });
+      }
+    }
+
+    const code = await generateNextEmployeeCode();
+    const id = shortId();
+    const now = nowSqlDateTime();
+
+    const doc = {
+      id,
+      code,
+      name,
+      photo,
+      designation,
+      ctc: 0, // Never accepted or exposed on public QR form — Super Admin fills later if needed
+      site,
+      contact,
+      emergency,
+      blood,
+      address,
+      custom_details,
+      source: 'qr_self_registration',
+      created_by: null,
+      created_at: now,
+      updated_at: now,
+    };
+
+    await col('employees').insertOne(doc);
+
+    await logActivity({
+      userId: null,
+      username: 'qr-registration',
+      action: 'New Employee Self-Registered via QR',
+      module: 'Employees',
+      details: { code, name, site: site || null },
+    });
+
+    res.status(201).json({
+      ok: true,
+      employee: {
+        code,
+        name,
+        site,
+        designation,
+      },
     });
   })
 );

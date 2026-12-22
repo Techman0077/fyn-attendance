@@ -20,6 +20,8 @@ const mapEmp = (r, includeCtc = false) => {
     emergency: r.emergency || '',
     blood: r.blood || '',
     address: r.address || '',
+    custom_details: r.custom_details && typeof r.custom_details === 'object' ? r.custom_details : {},
+    source: r.source || '',
   };
   if (includeCtc) {
     emp.ctc = Number(r.ctc || 0);

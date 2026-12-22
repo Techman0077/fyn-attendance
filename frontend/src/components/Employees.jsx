@@ -324,6 +324,14 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                     <div className="detail-item"><span>Contact Number</span><strong>{viewedEmp.contact || '-'}</strong></div>
                     <div className="detail-item"><span>Emergency Contact Number</span><strong>{viewedEmp.emergency || '-'}</strong></div>
                     <div className="detail-item full"><span>Full Address</span><strong>{viewedEmp.address || '-'}</strong></div>
+                    {viewedEmp.custom_details && Object.keys(viewedEmp.custom_details).length > 0 && (
+                      Object.entries(viewedEmp.custom_details).map(([label, val]) => (
+                        <div className="detail-item" key={label}>
+                          <span>{label}</span>
+                          <strong>{String(val || '-')}</strong>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
 

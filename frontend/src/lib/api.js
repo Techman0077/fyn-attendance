@@ -360,11 +360,10 @@ export async function deleteHoliday(id) {
 }
 
 // ============================================================================
-// PERMANENT QR CODE DIRECTORY (SUPER ADMIN + PUBLIC SCAN)
+// PERMANENT QR CODE SELF-REGISTRATION (SUPER ADMIN + PUBLIC ONBOARDING)
 // ============================================================================
 export async function fetchQrConfig() {
-  const res = await apiRequest('/api/qr/config');
-  return res.qr_config;
+  return apiRequest('/api/qr/config');
 }
 
 export async function saveQrConfig(config) {
@@ -384,7 +383,22 @@ export async function fetchPublicQrData(token) {
   const res = await fetch(`${API_BASE}/api/qr/public/${encodeURIComponent(token)}`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data?.error || `Could not load QR directory (${res.status})`);
+    const err = new Error(data?.error || `Could not load registration form (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function submitPublicQrEmployee(token, payload) {
+  const res = await fetch(`${API_BASE}/api/qr/public/${encodeURIComponent(token)}/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error || `Registration failed (${res.status})`);
     err.status = res.status;
     throw err;
   }
