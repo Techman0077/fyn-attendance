@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BLOOD, uid, loadImage } from '../utils.js';
 import { idCardsPdf } from '../pdf.js';
-import { upsertEmployee, deleteEmployeeById, uploadAssetToStorage } from '../lib/api.js';
+import { upsertEmployee, deleteEmployeeById, uploadImageAsset } from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
 import { IdCard } from './IdCards.jsx';
+import EmployeePhoto from './EmployeePhoto.jsx';
 import { EyeIcon, EditIcon, TrashIcon, DownloadIcon, PrintIcon, UserPlusIcon, CloseIcon } from './Icons.jsx';
 
 const blank = { code: '', name: '', photo: '', designation: '', ctc: '', site: '', contact: '', emergency: '', blood: '', address: '' };
@@ -75,16 +76,33 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
     setBusy(true);
     try {
       let photoVal = f.photo || '';
+      let photoPublicId = f.photo_public_id || '';
+      let photoStorage = f.photo_storage || '';
+      let removePhoto = false;
+
       if (photoVal && photoVal.startsWith('data:')) {
-        photoVal = await uploadAssetToStorage(photoVal, 'employees');
+        const uploaded = await uploadImageAsset(photoVal, 'employees');
+        photoVal = uploaded.rawUrl || uploaded.url;
+        photoPublicId = uploaded.public_id || '';
+        photoStorage = uploaded.storage || '';
+      } else if (!photoVal && isEdit && f._hadPhoto) {
+        removePhoto = true;
+        photoPublicId = '';
+        photoStorage = '';
       }
+
       const rec = {
         ...f,
         id: f.id || uid(),
         code: String(f.code).trim(),
         name: String(f.name).trim(),
         photo: photoVal,
+        photo_public_id: photoPublicId,
+        photo_storage: photoStorage,
       };
+      delete rec._hadPhoto;
+      if (removePhoto) rec.remove_photo = true;
+      else if (isEdit && !photoVal) delete rec.photo;
       if (!isSuperAdmin) delete rec.ctc;
       const saved = await upsertEmployee(rec, isEdit);
       setEmployees((p) => (isEdit ? p.map((e) => (e.id === saved.id ? saved : e)) : [...p, saved]));
@@ -197,7 +215,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
               {list.map((e) => (
                 <tr key={e.id}>
                   <td>
-                    {e.photo ? <img className="thumb" src={e.photo} alt={e.name} /> : <span className="thumb ph" />}
+                    <EmployeePhoto src={e.photo} alt={e.name} className="thumb" />
                   </td>
                   <td><strong>{e.code}</strong></td>
                   <td>{e.name}</td>
@@ -247,7 +265,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                           className="btn-sm btn-icon"
                           title="Edit Employee"
                           onClick={() => {
-                            setF({ ...blank, ...e });
+                            setF({ ...blank, ...e, _hadPhoto: Boolean(e.photo) });
                             setErrs({});
                             setApiErr('');
                           }}
@@ -299,11 +317,12 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
               <div className="emp-view-grid">
                 <div className="emp-profile-col">
                   <div className="emp-profile-hero">
-                    {viewedEmp.photo ? (
-                      <img className="preview emp-detail-photo" src={viewedEmp.photo} alt={viewedEmp.name} />
-                    ) : (
-                      <span className="preview ph emp-detail-photo">No photo</span>
-                    )}
+                    <EmployeePhoto
+                      src={viewedEmp.photo}
+                      alt={viewedEmp.name}
+                      className="preview emp-detail-photo"
+                      placeholderText="No photo"
+                    />
                     <div>
                       <span className="emp-code-badge">{viewedEmp.code}</span>
                       <h4 className="emp-detail-name">{viewedEmp.name}</h4>
@@ -356,7 +375,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                     type="button"
                     className="btn-icon"
                     onClick={() => {
-                      const target = { ...blank, ...viewedEmp };
+                      const target = { ...blank, ...viewedEmp, _hadPhoto: Boolean(viewedEmp.photo) };
                       setViewEmpId(null);
                       setF(target);
                       setErrs({});

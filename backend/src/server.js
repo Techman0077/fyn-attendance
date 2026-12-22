@@ -12,6 +12,8 @@ import logsRoutes from './routes/logs.js';
 import allocationsRoutes from './routes/allocations.js';
 import holidaysRoutes from './routes/holidays.js';
 import qrRoutes from './routes/qr.js';
+import mediaRoutes from './routes/media.js';
+import { getMediaStorageMode } from './utils/mediaStorage.js';
 
 const app = express();
 
@@ -51,6 +53,7 @@ app.use('/api/logs', logsRoutes);
 app.use('/api/allocations', allocationsRoutes);
 app.use('/api/holidays', holidaysRoutes);
 app.use('/api/qr', qrRoutes);
+app.use('/api/media', mediaRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
@@ -64,6 +67,7 @@ async function start() {
   const server = app.listen(CONFIG.port, () => {
     console.log(`Attendance Backend running on http://localhost:${CONFIG.port}`);
     console.log(`[CORS] Allowed origins: ${CONFIG.allowedOrigins.join(', ')}`);
+    console.log(`[Storage] Persistent media storage: ${getMediaStorageMode()}`);
   });
 
   const shutdown = async () => {

@@ -161,19 +161,28 @@ export async function deleteThemeRecord(theme) {
   return apiRequest(`/api/settings/themes/${theme.id}`, { method: 'DELETE' });
 }
 
+export async function uploadImageAsset(fileOrDataUrl, folder = 'uploads') {
+  if (!fileOrDataUrl || typeof fileOrDataUrl !== 'string') {
+    return { url: '', public_id: '', storage: '' };
+  }
+  if (!fileOrDataUrl.startsWith('data:')) {
+    return { url: fileOrDataUrl, public_id: '', storage: '' };
+  }
+  const res = await apiRequest('/api/settings/upload', {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl: fileOrDataUrl, folder }),
+  });
+  return {
+    url: resolveAssetUrl(res.url),
+    rawUrl: res.url,
+    public_id: res.public_id || '',
+    storage: res.storage || '',
+  };
+}
+
 export async function uploadAssetToStorage(fileOrDataUrl, folder = 'uploads') {
-  if (!fileOrDataUrl || typeof fileOrDataUrl !== 'string' || !fileOrDataUrl.startsWith('data:')) {
-    return fileOrDataUrl;
-  }
-  try {
-    const res = await apiRequest('/api/settings/upload', {
-      method: 'POST',
-      body: JSON.stringify({ dataUrl: fileOrDataUrl, folder }),
-    });
-    return resolveAssetUrl(res.url) || fileOrDataUrl;
-  } catch {
-    return fileOrDataUrl;
-  }
+  const res = await uploadImageAsset(fileOrDataUrl, folder);
+  return res.url;
 }
 
 // ============================================================================

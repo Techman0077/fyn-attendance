@@ -10,6 +10,7 @@ import {
   fetchHolidays,
   updateAppSettings,
   uploadAssetToStorage,
+  resolveAssetUrl,
   signOutUser,
 } from './lib/api.js';
 import { hasPerm } from './lib/permissions.js';
@@ -198,7 +199,7 @@ export default function App() {
     () => ({
       name: settings.branding?.companyName || '',
       color: settings.branding?.idCardColor || '#1d4ed8',
-      logo: settings.branding?.companyLogo || '',
+      logo: resolveAssetUrl(settings.branding?.companyLogo || ''),
       address: settings.branding?.companyAddress || '',
     }),
     [settings.branding]
@@ -302,7 +303,7 @@ export default function App() {
     const commonProps = { employees, attendance, holidays, company, access };
     switch (page) {
       case 'dashboard':
-        return <Dashboard {...commonProps} welcomeText={settings.branding?.welcomeText} />;
+        return <Dashboard {...commonProps} welcomeText={settings.branding?.welcomeText} onNavigate={navigate} />;
       case 'employees':
         return <Employees {...commonProps} setEmployees={setEmployees} setAttendance={setAttendance} />;
       case 'attendance':
@@ -332,7 +333,7 @@ export default function App() {
       {open && <div className="side-backdrop noprint" onClick={() => setOpen(false)} aria-hidden="true" />}
       <aside className={`side noprint ${open ? 'open' : ''}`}>
         <div className="brand">
-          {settings.branding?.companyLogo ? <img src={settings.branding.companyLogo} alt="" /> : null}
+          {settings.branding?.companyLogo ? <img src={resolveAssetUrl(settings.branding.companyLogo)} alt="" /> : null}
           <span>{settings.branding?.appName || company.name || 'Attendance System'}</span>
           <button
             type="button"

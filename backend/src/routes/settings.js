@@ -1,12 +1,10 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Router } from 'express';
-import { CONFIG } from '../config.js';
 import { col, nowSqlDateTime, parseJsonField } from '../db/connection.js';
 import { requireAnyPerm, requireAuth, requirePerm } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { uid } from '../utils/crypto.js';
+import { storeImageFromDataUrl } from '../utils/mediaStorage.js';
 
 const router = Router();
 
@@ -175,26 +173,21 @@ router.delete(
   })
 );
 
-// Upload base64 dataUrl image to backend/data/uploads/ and return served URL
+// Upload image permanently to Cloudinary (if configured) or MongoDB media_assets
 router.post(
   '/upload',
   requireAuth,
   requireAnyPerm(['employees.add', 'employees.edit', 'company.edit', 'customization.access']),
-  (req, res) => {
+  asyncHandler(async (req, res) => {
     const dataUrl = String(req.body?.dataUrl || '');
-    const folder = String(req.body?.folder || 'uploads').replace(/[^a-zA-Z0-9_-]/g, '');
-    const match = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(dataUrl);
-    if (!match) return res.status(400).json({ error: 'Invalid image payload.' });
-
-    const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
-    const buf = Buffer.from(match[2], 'base64');
-    const dir = path.join(CONFIG.uploadsDir, folder);
-    fs.mkdirSync(dir, { recursive: true });
-    const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    fs.writeFileSync(path.join(dir, filename), buf);
-
-    res.json({ url: `/uploads/${folder}/${filename}` });
-  }
+    const folder = String(req.body?.folder || 'uploads').replace(/[^a-zA-Z0-9_-]/g, '') || 'uploads';
+    try {
+      const saved = await storeImageFromDataUrl(dataUrl, { folder });
+      res.json(saved);
+    } catch (err) {
+      res.status(400).json({ error: err?.message || 'Failed to upload image.' });
+    }
+  })
 );
 
 export default router;

@@ -4,6 +4,7 @@ import { isEmployeeAccessible, requireAnyPerm, requireAuth, requirePerm } from '
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { shortId, uid } from '../utils/crypto.js';
+import { isImageDataUrl, isTemporaryBlobUrl, storeImageFromDataUrl } from '../utils/mediaStorage.js';
 
 const router = Router();
 
@@ -14,6 +15,8 @@ const mapEmp = (r, includeCtc = false) => {
     code: r.code,
     name: r.name,
     photo: r.photo || '',
+    photo_public_id: r.photo_public_id || '',
+    photo_storage: r.photo_storage || '',
     designation: r.designation || '',
     site: r.site || '',
     contact: r.contact || '',
@@ -99,12 +102,34 @@ router.post(
       }
     }
 
+    let photoUrl = '';
+    let photoPublicId = '';
+    let photoStorage = '';
+    if (b.photo !== undefined && b.photo !== null && String(b.photo).trim() !== '') {
+      const rawPhoto = String(b.photo).trim();
+      if (isTemporaryBlobUrl(rawPhoto)) {
+        return res.status(400).json({ error: 'Temporary blob image URLs cannot be saved. Please upload the photo properly.' });
+      }
+      if (isImageDataUrl(rawPhoto)) {
+        const stored = await storeImageFromDataUrl(rawPhoto, { folder: 'employees' });
+        photoUrl = stored.url;
+        photoPublicId = stored.public_id;
+        photoStorage = stored.storage;
+      } else {
+        photoUrl = rawPhoto;
+        photoPublicId = String(b.photo_public_id || '');
+        photoStorage = String(b.photo_storage || '');
+      }
+    }
+
     const now = nowSqlDateTime();
     const doc = {
       id,
       code,
       name,
-      photo: String(b.photo || ''),
+      photo: photoUrl,
+      photo_public_id: photoPublicId,
+      photo_storage: photoStorage,
       designation: String(b.designation || ''),
       ctc: isSa ? Number(b.ctc || 0) : 0,
       site: String(b.site || ''),
@@ -156,7 +181,10 @@ router.put(
     if (!isEmployeeAccessible(req, id)) {
       return res.status(403).json({ error: 'Access denied: this employee is not allocated to your account.' });
     }
-    const existing = await col('employees').findOne({ id }, { projection: { _id: 0, id: 1, ctc: 1 } });
+    const existing = await col('employees').findOne(
+      { id },
+      { projection: { _id: 0, id: 1, ctc: 1, photo: 1, photo_public_id: 1, photo_storage: 1 } }
+    );
     if (!existing) return res.status(404).json({ error: 'Employee not found.' });
 
     const b = req.body || {};
@@ -173,7 +201,6 @@ router.put(
     const updateFields = {
       code,
       name,
-      photo: String(b.photo || ''),
       designation: String(b.designation || ''),
       site: String(b.site || ''),
       contact: String(b.contact || ''),
@@ -182,6 +209,33 @@ router.put(
       address: String(b.address || ''),
       updated_at: nowSqlDateTime(),
     };
+
+    // Preserve existing photo unless caller explicitly replaces or removes it
+    if (b.remove_photo === true) {
+      updateFields.photo = '';
+      updateFields.photo_public_id = '';
+      updateFields.photo_storage = '';
+    } else if (b.photo !== undefined && b.photo !== null) {
+      const rawPhoto = String(b.photo).trim();
+      if (isTemporaryBlobUrl(rawPhoto)) {
+        return res.status(400).json({ error: 'Temporary blob image URLs cannot be saved. Please upload the photo properly.' });
+      }
+      if (isImageDataUrl(rawPhoto)) {
+        const stored = await storeImageFromDataUrl(rawPhoto, { folder: 'employees' });
+        updateFields.photo = stored.url;
+        updateFields.photo_public_id = stored.public_id;
+        updateFields.photo_storage = stored.storage;
+      } else if (rawPhoto === '') {
+        updateFields.photo = '';
+        updateFields.photo_public_id = '';
+        updateFields.photo_storage = '';
+      } else if (rawPhoto !== existing.photo) {
+        updateFields.photo = rawPhoto;
+        updateFields.photo_public_id = String(b.photo_public_id || '');
+        updateFields.photo_storage = String(b.photo_storage || '');
+      }
+    }
+
     // Preserve existing CTC when a non-Super-Admin edits an employee
     if (isSa) {
       updateFields.ctc = Number(b.ctc || 0);

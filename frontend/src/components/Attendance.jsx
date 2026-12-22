@@ -10,6 +10,7 @@ import {
 } from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
 import { CheckIcon, EditIcon, TrashIcon, CalendarIcon } from './Icons.jsx';
+import EmployeePhoto from './EmployeePhoto.jsx';
 
 export default function Attendance({ employees, attendance, setAttendance, holidays = [], setHolidays, access, systemConfig }) {
   const defaultIn = systemConfig?.defaultInTime || '09:00';
@@ -700,11 +701,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
             <div className="ind-card">
               <div className="ind-emp-head">
                 <div className="ind-emp-info">
-                  {selectedIndEmp.photo ? (
-                    <img className="thumb" src={selectedIndEmp.photo} alt={selectedIndEmp.name} />
-                  ) : (
-                    <span className="thumb ph" />
-                  )}
+                  <EmployeePhoto src={selectedIndEmp.photo} alt={selectedIndEmp.name} className="thumb" />
                   <div>
                     <strong>{selectedIndEmp.name}</strong>
                     <div className="muted">

@@ -91,6 +91,10 @@ async function ensureIndexes(db) {
       { key: { date: 1, site_key: 1 }, unique: true },
       { key: { date: -1 } },
     ]),
+    db.collection('media_assets').createIndexes([
+      { key: { id: 1 }, unique: true },
+      { key: { created_at: -1 } },
+    ]),
   ]);
 }
 

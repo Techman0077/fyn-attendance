@@ -4,6 +4,7 @@ import { idCardsPdf } from '../pdf.js';
 import { fitSingleLinePt } from '../utils.js';
 import { hasPerm } from '../lib/permissions.js';
 import { DownloadIcon, PrintIcon } from './Icons.jsx';
+import EmployeePhoto from './EmployeePhoto.jsx';
 
 export function IdCard({ e, co }) {
   const c = co?.color || '#1d4ed8';
@@ -39,7 +40,7 @@ export function IdCard({ e, co }) {
           )}
         </div>
         <div className="id-photo" style={{ borderColor: c }}>
-          {e.photo ? <img src={e.photo} alt={e.name} /> : <span className="id-photo-ph">NO PHOTO</span>}
+          <EmployeePhoto src={e.photo} alt={e.name} className="id-photo-img" placeholderText="NO PHOTO" />
         </div>
       </div>
 

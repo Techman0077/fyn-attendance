@@ -5,6 +5,7 @@ import { requireAuth, requireSuperAdmin } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { safeEqual, shortId, uid } from '../utils/crypto.js';
+import { isImageDataUrl, storeImageFromDataUrl } from '../utils/mediaStorage.js';
 
 const router = Router();
 
@@ -287,12 +288,15 @@ router.post(
     const blood = ff.blood ? String(b.blood || '').trim() : '';
     const address = ff.address ? String(b.address || '').trim() : '';
 
-    // Allow safe base64 image data URL only (capped size)
+    // Persist uploaded photo permanently (Cloudinary if configured, else MongoDB media_assets)
     let photo = '';
-    if (ff.photo && typeof b.photo === 'string' && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(b.photo)) {
-      if (b.photo.length <= 2_500_000) {
-        photo = b.photo;
-      }
+    let photo_public_id = '';
+    let photo_storage = '';
+    if (ff.photo && isImageDataUrl(b.photo)) {
+      const stored = await storeImageFromDataUrl(b.photo, { folder: 'employees' });
+      photo = stored.url;
+      photo_public_id = stored.public_id;
+      photo_storage = stored.storage;
     }
 
     // Validate & collect enabled custom manual fields
@@ -330,6 +334,8 @@ router.post(
       code,
       name,
       photo,
+      photo_public_id,
+      photo_storage,
       designation,
       ctc: 0, // Never accepted or exposed on public QR form — Super Admin fills later if needed
       site,
