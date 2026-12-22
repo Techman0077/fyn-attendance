@@ -358,3 +358,35 @@ export async function updateHoliday(id, { date, name, site }) {
 export async function deleteHoliday(id) {
   return apiRequest(`/api/holidays/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
+
+// ============================================================================
+// PERMANENT QR CODE DIRECTORY (SUPER ADMIN + PUBLIC SCAN)
+// ============================================================================
+export async function fetchQrConfig() {
+  const res = await apiRequest('/api/qr/config');
+  return res.qr_config;
+}
+
+export async function saveQrConfig(config) {
+  const res = await apiRequest('/api/qr/config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+  return res.qr_config;
+}
+
+export async function regenerateQrToken() {
+  const res = await apiRequest('/api/qr/regenerate', { method: 'POST' });
+  return res.qr_config;
+}
+
+export async function fetchPublicQrData(token) {
+  const res = await fetch(`${API_BASE}/api/qr/public/${encodeURIComponent(token)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error || `Could not load QR directory (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}

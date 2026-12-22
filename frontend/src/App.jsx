@@ -31,7 +31,17 @@ import Company from './components/Company.jsx';
 import IdCards from './components/IdCards.jsx';
 import SuperAdminPanel from './components/SuperAdminPanel.jsx';
 import ChangePasswordModal from './components/ChangePasswordModal.jsx';
+import PublicQrView from './components/PublicQrView.jsx';
 import { KeyIcon, MenuIcon, CloseIcon, HamburgerIcon } from './components/Icons.jsx';
+
+function readQrTokenParam() {
+  if (typeof window === 'undefined') return '';
+  try {
+    return new URLSearchParams(window.location.search).get('qr') || '';
+  } catch {
+    return '';
+  }
+}
 
 function readHashRoute() {
   if (typeof window === 'undefined') return 'dashboard';
@@ -40,6 +50,7 @@ function readHashRoute() {
 }
 
 export default function App() {
+  const qrToken = useMemo(readQrTokenParam, []);
   const [booting, setBooting] = useState(true);
   const [access, setAccess] = useState(null);
   const [authError, setAuthError] = useState('');
@@ -220,6 +231,10 @@ export default function App() {
     setPublicBootstrap(pub);
     applyThemeAndSettings(pub.branding, pub.colors, pub.active_theme);
   };
+
+  if (qrToken) {
+    return <PublicQrView token={qrToken} />;
+  }
 
   if (booting) {
     return (

@@ -29,6 +29,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
   const [viewEmpId, setViewEmpId] = useState(null);
   const [printEmp, setPrintEmp] = useState(null);
 
+  const isSuperAdmin = Boolean(access?.is_super_admin);
   const canAdd = hasPerm(access, 'employees.add');
   const canEdit = hasPerm(access, 'employees.edit');
   const canDelete = hasPerm(access, 'employees.delete');
@@ -55,6 +56,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
 
     const er = {};
     Object.entries(REQ).forEach(([k, l]) => {
+      if (k === 'ctc' && !isSuperAdmin) return;
       if (!String(f[k] ?? '').trim()) er[k] = `${l} is required`;
     });
     ['contact', 'emergency'].forEach((k) => {
@@ -62,7 +64,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
         er[k] = 'Enter a valid phone number';
       }
     });
-    if (f.ctc !== '' && !(Number(f.ctc) >= 0)) er.ctc = 'CTC must be a number';
+    if (isSuperAdmin && f.ctc !== '' && !(Number(f.ctc) >= 0)) er.ctc = 'CTC must be a number';
     if (f.code && employees.some((e) => e.code.toLowerCase() === String(f.code).trim().toLowerCase() && e.id !== f.id)) {
       er.code = 'This Employee ID already exists';
     }
@@ -83,6 +85,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
         name: String(f.name).trim(),
         photo: photoVal,
       };
+      if (!isSuperAdmin) delete rec.ctc;
       const saved = await upsertEmployee(rec, isEdit);
       setEmployees((p) => (isEdit ? p.map((e) => (e.id === saved.id ? saved : e)) : [...p, saved]));
       setF(null);
@@ -181,7 +184,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                 <th>ID</th>
                 <th>Name</th>
                 <th>Designation</th>
-                <th>CTC</th>
+                {isSuperAdmin && <th>CTC</th>}
                 <th>Client Site</th>
                 <th>Contact</th>
                 <th>Emergency</th>
@@ -199,7 +202,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                   <td><strong>{e.code}</strong></td>
                   <td>{e.name}</td>
                   <td>{e.designation}</td>
-                  <td>{Number(e.ctc || 0).toLocaleString()}</td>
+                  {isSuperAdmin && <td>{Number(e.ctc || 0).toLocaleString()}</td>}
                   <td>{e.site}</td>
                   <td>{e.contact}</td>
                   <td>{e.emergency}</td>
@@ -268,7 +271,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
               ))}
               {!list.length && (
                 <tr>
-                  <td colSpan="11" className="empty">
+                  <td colSpan={isSuperAdmin ? 11 : 10} className="empty">
                     {employees.length
                       ? 'No employees match your search.'
                       : 'No employees yet. Select "Add employee" to create the first one.'}
@@ -313,7 +316,9 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                     <div className="detail-item"><span>Employee ID</span><strong>{viewedEmp.code || '-'}</strong></div>
                     <div className="detail-item"><span>Full Name</span><strong>{viewedEmp.name || '-'}</strong></div>
                     <div className="detail-item"><span>Designation</span><strong>{viewedEmp.designation || '-'}</strong></div>
-                    <div className="detail-item"><span>CTC</span><strong>{viewedEmp.ctc !== '' && viewedEmp.ctc != null ? Number(viewedEmp.ctc).toLocaleString() : '-'}</strong></div>
+                    {isSuperAdmin && (
+                      <div className="detail-item"><span>CTC</span><strong>{viewedEmp.ctc !== '' && viewedEmp.ctc != null ? Number(viewedEmp.ctc).toLocaleString() : '-'}</strong></div>
+                    )}
                     <div className="detail-item"><span>Client Site</span><strong>{viewedEmp.site || '-'}</strong></div>
                     <div className="detail-item"><span>Blood Group</span><strong><span className="blood-pill">{viewedEmp.blood || '-'}</span></strong></div>
                     <div className="detail-item"><span>Contact Number</span><strong>{viewedEmp.contact || '-'}</strong></div>
@@ -383,7 +388,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                 {fld('code')}
                 {fld('name')}
                 {fld('designation')}
-                {fld('ctc', 'number', { min: 0 })}
+                {isSuperAdmin && fld('ctc', 'number', { min: 0 })}
                 {fld('site')}
                 {fld('contact', 'tel')}
                 {fld('emergency', 'tel')}

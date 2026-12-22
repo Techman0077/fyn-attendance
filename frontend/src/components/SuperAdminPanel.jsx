@@ -15,19 +15,21 @@ import MenuManagement from './admin/MenuManagement.jsx';
 import SystemSettings from './admin/SystemSettings.jsx';
 import ActivityLogs from './admin/ActivityLogs.jsx';
 import EmployeeAllocation from './admin/EmployeeAllocation.jsx';
+import QrCodeManager from './admin/QrCodeManager.jsx';
 import { ShieldIcon } from './Icons.jsx';
 
 const TABS = [
   { key: 'overview', label: 'A. Admin Dashboard', perm: 'superadmin.access' },
   { key: 'users', label: 'B. User Management', perm: 'users.view' },
   { key: 'allocation', label: 'C. Employee Allocation', superAdminOnly: true },
-  { key: 'roles', label: 'D. Roles & Permissions', perm: 'roles.view' },
-  { key: 'website', label: 'E. Website Customization', perm: 'customization.access' },
-  { key: 'themes', label: 'F. Theme Management', perm: 'themes.access' },
-  { key: 'branding', label: 'G. Logo & Login Page', perm: 'customization.access' },
-  { key: 'menus', label: 'H. Menu Management', perm: 'settings.access' },
-  { key: 'system', label: 'I. System Settings', perm: 'settings.access' },
-  { key: 'logs', label: 'J. Activity Logs', perm: 'superadmin.access' },
+  { key: 'qrcode', label: 'D. Permanent QR Code', superAdminOnly: true },
+  { key: 'roles', label: 'E. Roles & Permissions', perm: 'roles.view' },
+  { key: 'website', label: 'F. Website Customization', perm: 'customization.access' },
+  { key: 'themes', label: 'G. Theme Management', perm: 'themes.access' },
+  { key: 'branding', label: 'H. Logo & Login Page', perm: 'customization.access' },
+  { key: 'menus', label: 'I. Menu Management', perm: 'settings.access' },
+  { key: 'system', label: 'J. System Settings', perm: 'settings.access' },
+  { key: 'logs', label: 'K. Activity Logs', perm: 'superadmin.access' },
 ];
 
 export default function SuperAdminPanel({
@@ -141,6 +143,9 @@ export default function SuperAdminPanel({
       )}
       {tab === 'allocation' && access?.is_super_admin && (
         <EmployeeAllocation onReload={reloadAll} />
+      )}
+      {tab === 'qrcode' && access?.is_super_admin && (
+        <QrCodeManager />
       )}
       {tab === 'roles' && (
         <RolesPermissions

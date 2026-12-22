@@ -7,27 +7,34 @@ import { shortId, uid } from '../utils/crypto.js';
 
 const router = Router();
 
-const mapEmp = (r) => ({
-  id: r.id,
-  code: r.code,
-  name: r.name,
-  photo: r.photo || '',
-  designation: r.designation || '',
-  ctc: Number(r.ctc || 0),
-  site: r.site || '',
-  contact: r.contact || '',
-  emergency: r.emergency || '',
-  blood: r.blood || '',
-  address: r.address || '',
-});
+// Hide CTC completely from non-Super-Admin users at the backend level
+const mapEmp = (r, includeCtc = false) => {
+  const emp = {
+    id: r.id,
+    code: r.code,
+    name: r.name,
+    photo: r.photo || '',
+    designation: r.designation || '',
+    site: r.site || '',
+    contact: r.contact || '',
+    emergency: r.emergency || '',
+    blood: r.blood || '',
+    address: r.address || '',
+  };
+  if (includeCtc) {
+    emp.ctc = Number(r.ctc || 0);
+  }
+  return emp;
+};
 
 router.get(
   '/',
   requireAuth,
   requireAnyPerm(['employees.view', 'attendance.view', 'calendar.view', 'reports.view', 'idcards.view', 'dashboard.view']),
   asyncHandler(async (req, res) => {
+    const isSa = Boolean(req.access?.is_super_admin);
     let filter = {};
-    if (!req.access.is_super_admin) {
+    if (!isSa) {
       const allowedIds = [...(req.allocatedEmployeeIds || [])];
       if (!allowedIds.length) {
         return res.json({ employees: [] });
@@ -35,10 +42,10 @@ router.get(
       filter = { id: { $in: allowedIds } };
     }
     const rows = await col('employees')
-      .find(filter, { projection: { _id: 0 } })
+      .find(filter, { projection: isSa ? { _id: 0 } : { _id: 0, ctc: 0 } })
       .sort({ created_at: 1 })
       .toArray();
-    res.json({ employees: rows.map(mapEmp) });
+    res.json({ employees: rows.map((r) => mapEmp(r, isSa)) });
   })
 );
 
@@ -48,13 +55,17 @@ router.get(
   requireAuth,
   requireAnyPerm(['employees.view', 'attendance.view', 'calendar.view', 'reports.view', 'idcards.view', 'dashboard.view']),
   asyncHandler(async (req, res) => {
+    const isSa = Boolean(req.access?.is_super_admin);
     const id = req.params.id;
     if (!isEmployeeAccessible(req, id)) {
       return res.status(403).json({ error: 'Access denied: this employee is not allocated to your account.' });
     }
-    const emp = await col('employees').findOne({ id }, { projection: { _id: 0 } });
+    const emp = await col('employees').findOne(
+      { id },
+      { projection: isSa ? { _id: 0 } : { _id: 0, ctc: 0 } }
+    );
     if (!emp) return res.status(404).json({ error: 'Employee not found.' });
-    res.json({ employee: mapEmp(emp) });
+    res.json({ employee: mapEmp(emp, isSa) });
   })
 );
 
@@ -63,6 +74,7 @@ router.post(
   requireAuth,
   requirePerm('employees.add'),
   asyncHandler(async (req, res) => {
+    const isSa = Boolean(req.access?.is_super_admin);
     const b = req.body || {};
     const code = String(b.code || '').trim();
     const name = String(b.name || '').trim();
@@ -78,7 +90,7 @@ router.post(
     let id = String(b.id || shortId()).trim();
     const idConflict = await col('employees').findOne({ id }, { projection: { _id: 0, id: 1 } });
     if (idConflict) {
-      if (!req.access.is_super_admin) {
+      if (!isSa) {
         id = shortId();
       } else {
         return res.status(409).json({ error: 'An employee with this ID already exists.' });
@@ -92,7 +104,7 @@ router.post(
       name,
       photo: String(b.photo || ''),
       designation: String(b.designation || ''),
-      ctc: Number(b.ctc || 0),
+      ctc: isSa ? Number(b.ctc || 0) : 0,
       site: String(b.site || ''),
       contact: String(b.contact || ''),
       emergency: String(b.emergency || ''),
@@ -105,7 +117,7 @@ router.post(
     await col('employees').insertOne(doc);
 
     // If a non-Super-Admin with employees.add creates an employee, allocate it to them so they can view it
-    if (!req.access.is_super_admin) {
+    if (!isSa) {
       await col('user_employee_allocations').updateOne(
         { user_id: req.user.id, employee_id: id },
         {
@@ -128,7 +140,7 @@ router.post(
       module: 'Employees',
       details: { code, name },
     });
-    res.status(201).json({ employee: mapEmp(doc) });
+    res.status(201).json({ employee: mapEmp(doc, isSa) });
   })
 );
 
@@ -137,11 +149,12 @@ router.put(
   requireAuth,
   requirePerm('employees.edit'),
   asyncHandler(async (req, res) => {
+    const isSa = Boolean(req.access?.is_super_admin);
     const id = req.params.id;
     if (!isEmployeeAccessible(req, id)) {
       return res.status(403).json({ error: 'Access denied: this employee is not allocated to your account.' });
     }
-    const existing = await col('employees').findOne({ id }, { projection: { _id: 0, id: 1 } });
+    const existing = await col('employees').findOne({ id }, { projection: { _id: 0, id: 1, ctc: 1 } });
     if (!existing) return res.status(404).json({ error: 'Employee not found.' });
 
     const b = req.body || {};
@@ -155,26 +168,29 @@ router.put(
     );
     if (dup) return res.status(409).json({ error: 'This Employee ID already exists.' });
 
-    await col('employees').updateOne(
-      { id },
-      {
-        $set: {
-          code,
-          name,
-          photo: String(b.photo || ''),
-          designation: String(b.designation || ''),
-          ctc: Number(b.ctc || 0),
-          site: String(b.site || ''),
-          contact: String(b.contact || ''),
-          emergency: String(b.emergency || ''),
-          blood: String(b.blood || ''),
-          address: String(b.address || ''),
-          updated_at: nowSqlDateTime(),
-        },
-      }
-    );
+    const updateFields = {
+      code,
+      name,
+      photo: String(b.photo || ''),
+      designation: String(b.designation || ''),
+      site: String(b.site || ''),
+      contact: String(b.contact || ''),
+      emergency: String(b.emergency || ''),
+      blood: String(b.blood || ''),
+      address: String(b.address || ''),
+      updated_at: nowSqlDateTime(),
+    };
+    // Preserve existing CTC when a non-Super-Admin edits an employee
+    if (isSa) {
+      updateFields.ctc = Number(b.ctc || 0);
+    }
 
-    const saved = await col('employees').findOne({ id }, { projection: { _id: 0 } });
+    await col('employees').updateOne({ id }, { $set: updateFields });
+
+    const saved = await col('employees').findOne(
+      { id },
+      { projection: isSa ? { _id: 0 } : { _id: 0, ctc: 0 } }
+    );
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
@@ -182,7 +198,7 @@ router.put(
       module: 'Employees',
       details: { code, name },
     });
-    res.json({ employee: mapEmp(saved) });
+    res.json({ employee: mapEmp(saved, isSa) });
   })
 );
 
