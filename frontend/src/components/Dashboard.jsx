@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
-import { cat, today, ymd, isSundayDate, findHolidayForEmpDate } from '../utils.js';
+import { cat, today, ymd, formatDateDMY, isSundayDate, findHolidayForEmpDate } from '../utils.js';
 import { hasPerm } from '../lib/permissions.js';
 import EmployeePhoto from './EmployeePhoto.jsx';
 
@@ -161,7 +161,7 @@ export default function Dashboard({ employees, attendance, holidays = [], access
   return (
     <div>
       <div className="bar">
-        <h2 className="title">Dashboard <span className="muted">{selectedDate}</span></h2>
+        <h2 className="title">Dashboard <span className="muted">{formatDateDMY(selectedDate)}</span></h2>
         <div className="date-picker-box">
           <label className="inline-label">
             <span>Date</span>
@@ -209,7 +209,7 @@ export default function Dashboard({ employees, attendance, holidays = [], access
       {counts.pending > 0 && (
         <div className="pending-banner">
           <span>
-            <strong>{counts.pending} employee{counts.pending === 1 ? '' : 's'} PENDING</strong> for {selectedDate}. Pending employees are NOT counted as Absent or LOP.
+            <strong>{counts.pending} employee{counts.pending === 1 ? '' : 's'} PENDING</strong> for {formatDateDMY(selectedDate)}. Pending employees are NOT counted as Absent or LOP.
           </span>
           <div className="bulk-quick-actions">
             <button type="button" className="btn-sm" onClick={() => setStatusFilter('pending')}>
@@ -226,7 +226,7 @@ export default function Dashboard({ employees, attendance, holidays = [], access
 
       <div className="grid2">
         <div className="panel" style={{ minWidth: 0 }}>
-          <h3>Status for {selectedDate}</h3>
+          <h3>Status for {formatDateDMY(selectedDate)}</h3>
           {pie.length ? (
             <ResponsiveContainer width="100%" height={260}>
               <PieChart>
@@ -242,7 +242,7 @@ export default function Dashboard({ employees, attendance, holidays = [], access
           )}
         </div>
         <div className="panel" style={{ minWidth: 0 }}>
-          <h3>Last 7 days (up to {selectedDate})</h3>
+          <h3>Last 7 days (up to {formatDateDMY(selectedDate)})</h3>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={week}>
               <CartesianGrid strokeDasharray="3 3" />
@@ -261,7 +261,7 @@ export default function Dashboard({ employees, attendance, holidays = [], access
       {/* Live Daily Employee Status Table with Pending Filter */}
       <div className="panel" style={{ marginTop: 16 }}>
         <div className="bar">
-          <h3 style={{ margin: 0 }}>Daily Attendance Status — {selectedDate}</h3>
+          <h3 style={{ margin: 0 }}>Daily Attendance Status — {formatDateDMY(selectedDate)}</h3>
           <input
             className="search"
             placeholder="Search employee, ID, site..."
@@ -322,7 +322,7 @@ export default function Dashboard({ employees, attendance, holidays = [], access
                 <tr>
                   <td colSpan="8" className="empty">
                     {employees.length
-                      ? `No employees match the "${statusFilter}" filter for ${selectedDate}.`
+                      ? `No employees match the "${statusFilter}" filter for ${formatDateDMY(selectedDate)}.`
                       : 'No employees available.'}
                   </td>
                 </tr>

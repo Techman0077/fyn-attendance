@@ -218,6 +218,26 @@ export async function upsertAttendanceBatch(entries) {
   return res.attendance || [];
 }
 
+export async function submitSickLeaveRange({ empId, fromDate, toDate, reason = '', conflictMode = '' }) {
+  const token = getAuthToken();
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${API_BASE}/api/attendance/sick-leave-range`, {
+    credentials: 'include',
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ empId, fromDate, toDate, reason, conflictMode }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.conflicts = data?.conflicts || [];
+    throw err;
+  }
+  return data;
+}
+
 export async function deleteAttendanceRecord(rec) {
   return apiRequest(`/api/attendance/${rec.id}`, { method: 'DELETE' });
 }

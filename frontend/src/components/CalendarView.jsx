@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cat, today, pad, findHolidayForEmpDate, statusShortCode } from '../utils.js';
+import { cat, today, pad, formatDateDMY, findHolidayForEmpDate, statusShortCode } from '../utils.js';
 
 export default function CalendarView({ employees, attendance, holidays = [] }) {
   const [empId, setEmpId] = useState('');
@@ -50,7 +50,7 @@ export default function CalendarView({ employees, attendance, holidays = [] }) {
               <div className="holiday-chip-list">
                 {monthHolidays.map((h) => (
                   <span key={h.id} className="tag holiday">
-                    {h.date}: {h.name} ({h.site === 'ALL' ? 'All Sites' : h.site})
+                    {formatDateDMY(h.date)}: {h.name} ({h.site === 'ALL' ? 'All Sites' : h.site})
                   </span>
                 ))}
               </div>
@@ -95,7 +95,13 @@ export default function CalendarView({ employees, attendance, holidays = [] }) {
                 <div
                   key={i}
                   className={`day ${c}`}
-                  title={hol ? `Government Holiday: ${hol.name} (${hol.site === 'ALL' ? 'All Sites' : hol.site})${r ? ` | Marked: ${r.status}` : ''}` : (r ? r.status : '')}
+                  title={
+                    hol
+                      ? `Government Holiday: ${hol.name} (${hol.site === 'ALL' ? 'All Sites' : hol.site})${r ? ` | Marked: ${r.status}${r.reason ? ` (${r.reason})` : ''}` : ''}`
+                      : r
+                        ? `${formatDateDMY(k)}: ${r.status}${r.reason ? ` — ${r.reason}` : ''}`
+                        : ''
+                  }
                 >
                   <div className="day-head">
                     <span>{d}</span>
@@ -114,7 +120,7 @@ export default function CalendarView({ employees, attendance, holidays = [] }) {
               <div className="holiday-chip-list">
                 {monthHolidays.map((h) => (
                   <span key={h.id} className="tag holiday">
-                    {h.date} — {h.name} ({h.site === 'ALL' ? 'All Sites' : h.site})
+                    {formatDateDMY(h.date)} — {h.name} ({h.site === 'ALL' ? 'All Sites' : h.site})
                   </span>
                 ))}
               </div>

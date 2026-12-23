@@ -1,12 +1,11 @@
 import { useState, useEffect } from 'react';
 
-export const STATUS = ['Present', 'Absent / LOP', 'Casual Leave', 'Sick Leave', 'Personal Leave', 'Sunday', 'Government Holiday'];
+export const STATUS = ['Present', 'Absent / LOP', 'Casual Leave', 'Sick Leave', 'Sunday', 'Government Holiday'];
 export const STATUS_META = [
   { value: 'Present', code: 'P', label: 'P – Present', short: 'Present', cat: 'present' },
   { value: 'Absent / LOP', code: 'A', label: 'A – Absent / LOP', short: 'Absent / LOP', cat: 'absent' },
   { value: 'Casual Leave', code: 'CL', label: 'CL – Casual Leave', short: 'Casual Leave', cat: 'leave' },
   { value: 'Sick Leave', code: 'SL', label: 'SL – Sick Leave', short: 'Sick Leave', cat: 'leave' },
-  { value: 'Personal Leave', code: 'PL', label: 'PL – Personal Leave', short: 'Personal Leave', cat: 'leave' },
   { value: 'Sunday', code: 'SUN', label: 'Sunday', short: 'Sunday', cat: 'sunday' },
   { value: 'Government Holiday', code: 'GH', label: 'GH – Government Holiday', short: 'Gov. Holiday', cat: 'holiday' },
 ];
@@ -48,6 +47,30 @@ export function findHolidaysOnDate(holidays, date) {
 export const pad = (n) => String(n).padStart(2, '0');
 export const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const today = () => ymd(new Date());
+
+// Format YYYY-MM-DD -> DD-MM-YYYY without timezone shifting
+export function formatDateDMY(iso) {
+  const s = String(iso || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (!m) return s || '-';
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+// Timezone-safe inclusive list of YYYY-MM-DD dates using pure UTC calendar math
+export function enumerateDateRange(fromDate, toDate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate || '') || !/^\d{4}-\d{2}-\d{2}$/.test(toDate || '')) return [];
+  if (toDate < fromDate) return [];
+  const [fy, fm, fd] = fromDate.split('-').map(Number);
+  const [ty, tm, td] = toDate.split('-').map(Number);
+  const startMs = Date.UTC(fy, fm - 1, fd);
+  const endMs = Date.UTC(ty, tm - 1, td);
+  const out = [];
+  for (let ms = startMs; ms <= endMs && out.length < 367; ms += 86400000) {
+    const dt = new Date(ms);
+    out.push(`${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`);
+  }
+  return out;
+}
 export const isSundayDate = (dateStr) => {
   if (!dateStr) return false;
   const [y, m, d] = dateStr.split('-').map(Number);

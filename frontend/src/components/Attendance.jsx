@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
-import { STATUS_META, statusLabel, today, ymd, isSundayDate, uid, cat, findHolidaysOnDate, findHolidayForEmpDate } from '../utils.js';
+import { STATUS_META, statusLabel, today, ymd, isSundayDate, uid, cat, formatDateDMY, enumerateDateRange, findHolidaysOnDate, findHolidayForEmpDate } from '../utils.js';
 import {
   upsertAttendanceBatch,
+  submitSickLeaveRange,
   deleteAttendanceRecord,
   deleteAttendanceByEmpDate,
   createHoliday,
@@ -37,6 +38,16 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const [indMsg, setIndMsg] = useState('');
   const [indErr, setIndErr] = useState('');
   const [q, setQ] = useState('');
+
+  // Sick Leave Date Range form state
+  const [slEmpId, setSlEmpId] = useState('');
+  const [slFrom, setSlFrom] = useState(today());
+  const [slTo, setSlTo] = useState(today());
+  const [slReason, setSlReason] = useState('');
+  const [slMsg, setSlMsg] = useState('');
+  const [slErr, setSlErr] = useState('');
+  const [slBusy, setSlBusy] = useState(false);
+  const [slConflicts, setSlConflicts] = useState(null); // array of { date, dmy, status }
 
   // Government Holiday form state
   const [holForm, setHolForm] = useState({
@@ -236,7 +247,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     setBusy(true);
     try {
       await upsertAttendanceRecords(toSave);
-      setBulkMsg(`Saved attendance for ${toSave.length} employee${toSave.length > 1 ? 's' : ''} on ${selectedDate}.`);
+      setBulkMsg(`Saved attendance for ${toSave.length} employee${toSave.length > 1 ? 's' : ''} on ${formatDateDMY(selectedDate)}.`);
     } catch (error) {
       setBulkErr(error?.message || 'Failed to save attendance.');
     } finally {
@@ -274,7 +285,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     const existing = dateRecordMap[indEmpId];
     if (existing && !canEdit) return setIndErr('Your role does not have permission to edit existing attendance.');
     if (!existing && !canAdd) return setIndErr('Your role does not have permission to add attendance.');
-    if (!indForm.status) return setIndErr('Select an attendance status (P, A, CL, SL, PL, or Sunday).');
+    if (!indForm.status) return setIndErr('Select an attendance status (P, A, CL, SL, Sunday, or Gov. Holiday).');
     if (indForm.status === 'Present' && indForm.inTime && indForm.outTime && indForm.outTime < indForm.inTime) {
       return setIndErr('Check-out time must be after check-in time.');
     }
@@ -291,11 +302,75 @@ export default function Attendance({ employees, attendance, setAttendance, holid
         },
       ]);
       const e = employees.find((x) => x.id === indEmpId);
-      setIndMsg(`Saved ${statusLabel(indForm.status)} for ${e?.name || 'employee'} on ${selectedDate}.`);
+      setIndMsg(`Saved ${statusLabel(indForm.status)} for ${e?.name || 'employee'} on ${formatDateDMY(selectedDate)}.`);
     } catch (error) {
       setIndErr(error?.message || 'Failed to save attendance.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const slDateList = useMemo(() => enumerateDateRange(slFrom, slTo), [slFrom, slTo]);
+  const slInvalidRange = Boolean(slFrom && slTo && slTo < slFrom);
+  const slOverLimit = slDateList.length > 366;
+  const slPastBlocked = Boolean(!canPrevDate && slFrom && slFrom < t);
+  const slSelectedEmp = slEmpId ? employees.find((x) => x.id === slEmpId) : null;
+
+  const mergeAttendanceRecords = (savedRows) => {
+    if (!Array.isArray(savedRows) || !savedRows.length) return;
+    setAttendance((prev) => {
+      const next = [...prev];
+      const byKey = new Map(next.map((a, idx) => [`${a.empId}__${a.date}`, idx]));
+      savedRows.forEach((rec) => {
+        const key = `${rec.empId}__${rec.date}`;
+        if (byKey.has(key)) {
+          next[byKey.get(key)] = rec;
+        } else {
+          byKey.set(key, next.length);
+          next.push(rec);
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleSickLeaveSubmit = async (conflictMode = '') => {
+    setSlMsg('');
+    setSlErr('');
+    if (!slEmpId) return setSlErr('Please select an employee.');
+    if (!slFrom || !slTo) return setSlErr('Please select both From Date and To Date.');
+    if (slInvalidRange) return setSlErr('To Date cannot be earlier than From Date.');
+    if (slOverLimit) return setSlErr('Date range cannot exceed 366 days at once.');
+    if (slPastBlocked) return setSlErr('Your role does not have permission to mark Sick Leave for previous dates.');
+    if (!canAdd && !canEdit) return setSlErr('Your role does not have permission to mark attendance.');
+
+    setSlBusy(true);
+    try {
+      const res = await submitSickLeaveRange({
+        empId: slEmpId,
+        fromDate: slFrom,
+        toDate: slTo,
+        reason: slReason.trim(),
+        conflictMode,
+      });
+      mergeAttendanceRecords(res.attendance);
+      setSlConflicts(null);
+      const empName = slSelectedEmp?.name || 'employee';
+      const skipNote = res.skippedCount > 0 ? ` (${res.skippedCount} existing date${res.skippedCount === 1 ? '' : 's'} skipped)` : '';
+      setSlMsg(
+        `Sick Leave saved for ${empName}: ${formatDateDMY(slFrom)} to ${formatDateDMY(slTo)} — ${res.savedCount} day${res.savedCount === 1 ? '' : 's'} marked${skipNote}.`
+      );
+      if (res.savedCount > 0) setSlReason('');
+    } catch (error) {
+      if (error?.status === 409 && Array.isArray(error.conflicts) && error.conflicts.length > 0) {
+        setSlConflicts(error.conflicts);
+        setSlErr('');
+      } else {
+        setSlConflicts(null);
+        setSlErr(error?.message || 'Failed to save Sick Leave date range.');
+      }
+    } finally {
+      setSlBusy(false);
     }
   };
 
@@ -317,7 +392,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
           site: targetSite,
         });
         setHolidays?.((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
-        setHolMsg(`Updated Government Holiday "${updated.name}" (${updated.date}).`);
+        setHolMsg(`Updated Government Holiday "${updated.name}" (${formatDateDMY(updated.date)}).`);
       } else {
         const created = await createHoliday({
           date: holForm.date,
@@ -327,7 +402,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
         setHolidays?.((prev) =>
           [...prev, created].sort((a, b) => b.date.localeCompare(a.date))
         );
-        setHolMsg(`Saved Government Holiday "${created.name}" on ${created.date} (${created.site === 'ALL' ? 'All Sites' : created.site}).`);
+        setHolMsg(`Saved Government Holiday "${created.name}" on ${formatDateDMY(created.date)} (${created.site === 'ALL' ? 'All Sites' : created.site}).`);
       }
       setHolForm({
         id: '',
@@ -354,7 +429,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   };
 
   const handleDeleteHoliday = async (h) => {
-    if (!confirm(`Delete Government Holiday "${h.name}" on ${h.date} (${h.site === 'ALL' ? 'All Sites' : h.site})?`)) return;
+    if (!confirm(`Delete Government Holiday "${h.name}" on ${formatDateDMY(h.date)} (${h.site === 'ALL' ? 'All Sites' : h.site})?`)) return;
     setHolErr('');
     setHolMsg('');
     setHolBusy(true);
@@ -394,7 +469,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const list = [...attendance]
     .filter((a) => !selectedSite || filteredEmpIdSet.has(a.empId))
     .filter((a) =>
-      `${emp(a.empId)?.name || ''} ${emp(a.empId)?.code || ''} ${emp(a.empId)?.site || ''} ${a.date} ${a.status}`
+      `${emp(a.empId)?.name || ''} ${emp(a.empId)?.code || ''} ${emp(a.empId)?.site || ''} ${a.date} ${formatDateDMY(a.date)} ${a.status} ${a.reason || ''}`
         .toLowerCase()
         .includes(q.toLowerCase())
     )
@@ -460,6 +535,15 @@ export default function Attendance({ employees, attendance, setAttendance, holid
           >
             Option 3: Government Holiday ({holidays.length})
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'sickleave'}
+            className={mode === 'sickleave' ? 'tab-btn active' : 'tab-btn'}
+            onClick={() => { setMode('sickleave'); setSlMsg(''); setSlErr(''); setSlConflicts(null); }}
+          >
+            Option 4: Sick Leave (Date Range)
+          </button>
         </div>
 
         <div className="att-mini-stats">
@@ -485,7 +569,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
             <button
               type="button"
               className={!selectedSite ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
-              onClick={() => { setSelectedSite(''); setIndEmpId(''); }}
+              onClick={() => { setSelectedSite(''); setIndEmpId(''); setSlEmpId(''); setSlConflicts(null); }}
             >
               All Clients ({employees.length})
             </button>
@@ -499,6 +583,8 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                   onClick={() => {
                     setSelectedSite(s);
                     setIndEmpId('');
+                    setSlEmpId('');
+                    setSlConflicts(null);
                     if (isSuperAdmin) {
                       setHolForm((p) => ({ ...p, site: s }));
                     }
@@ -520,7 +606,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
 
       {holidaysOnSelectedDate.length > 0 && (
         <div className="holiday-banner">
-          <strong>Government Holiday on {selectedDate}:</strong>{' '}
+          <strong>Government Holiday on {formatDateDMY(selectedDate)}:</strong>{' '}
           {holidaysOnSelectedDate.map((h) => `${h.name} (${h.site === 'ALL' ? 'All Sites' : h.site})`).join(' • ')}
           {' '}— excluded from working days &amp; Absent/LOP.
         </div>
@@ -528,7 +614,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
 
       {isFuture && (
         <div className="info-banner">
-          Selected date (<strong>{selectedDate}</strong>) is a future date. Records are not automatically marked Present or Absent — you may manually set statuses if needed.
+          Selected date (<strong>{formatDateDMY(selectedDate)}</strong>) is a future date. Records are not automatically marked Present or Absent — you may manually set statuses if needed.
         </div>
       )}
 
@@ -540,9 +626,9 @@ export default function Attendance({ employees, attendance, setAttendance, holid
         <div className="panel">
           <div className="bar">
             <div>
-              <h3 style={{ margin: 0 }}>Bulk Attendance — {selectedDate}{selectedSite ? ` (${selectedSite})` : ''}</h3>
+              <h3 style={{ margin: 0 }}>Bulk Attendance — {formatDateDMY(selectedDate)}{selectedSite ? ` (${selectedSite})` : ''}</h3>
               <p className="muted" style={{ margin: '4px 0 0' }}>
-                Mark attendance for {selectedSite ? `${selectedSite} employees` : 'all employees'} on {selectedDate}. Existing records load automatically.
+                Mark attendance for {selectedSite ? `${selectedSite} employees` : 'all employees'} on {formatDateDMY(selectedDate)}. Existing records load automatically.
               </p>
             </div>
             {(canAdd || canEdit) && !prevBlocked && (
@@ -671,9 +757,9 @@ export default function Attendance({ employees, attendance, setAttendance, holid
 
       {mode === 'individual' && (
         <div className="panel">
-          <h3>Individual Employee Attendance — {selectedDate}</h3>
+          <h3>Individual Employee Attendance — {formatDateDMY(selectedDate)}</h3>
           <p className="muted" style={{ marginTop: 0 }}>
-            Select an employee for <strong>{selectedDate}</strong> to view or update their status. Saving updates only this employee and syncs with the bulk table.
+            Select an employee for <strong>{formatDateDMY(selectedDate)}</strong> to view or update their status. Saving updates only this employee and syncs with the bulk table.
           </p>
 
           <div className="form" style={{ marginBottom: 16 }}>
@@ -716,7 +802,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                       {savedIndRecord.inTime ? ` (${savedIndRecord.inTime}–${savedIndRecord.outTime || ''})` : ''}
                     </span>
                   ) : (
-                    <span className="tag future-pill">No saved attendance for {selectedDate}</span>
+                    <span className="tag future-pill">No saved attendance for {formatDateDMY(selectedDate)}</span>
                   )}
                 </div>
               </div>
@@ -753,7 +839,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
               {selectedIndHoliday && (
                 <div className="holiday-banner" style={{ marginBottom: 10 }}>
                   Applicable holiday for <strong>{selectedIndEmp.site || 'this site'}</strong>:{' '}
-                  <strong>{selectedIndHoliday.name}</strong> ({selectedIndHoliday.date})
+                  <strong>{selectedIndHoliday.name}</strong> ({formatDateDMY(selectedIndHoliday.date)})
                 </div>
               )}
               <div className="other-status-grid">
@@ -801,7 +887,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                     className="danger"
                     onClick={async () => {
                       await clearSavedRow(indEmpId);
-                      setIndMsg(`Cleared saved attendance for ${selectedIndEmp.name} on ${selectedDate}.`);
+                      setIndMsg(`Cleared saved attendance for ${selectedIndEmp.name} on ${formatDateDMY(selectedDate)}.`);
                     }}
                   >
                     Clear Saved Record
@@ -815,7 +901,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
               </div>
             </div>
           ) : (
-            <p className="empty">Choose an employee above to mark or update attendance for {selectedDate}.</p>
+            <p className="empty">Choose an employee above to mark or update attendance for {formatDateDMY(selectedDate)}.</p>
           )}
         </div>
       )}
@@ -918,7 +1004,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                       (!userAssignedSite || h.site.toLowerCase() === userAssignedSite.toLowerCase()));
                   return (
                     <tr key={h.id}>
-                      <td><strong>{h.date}</strong></td>
+                      <td><strong>{formatDateDMY(h.date)}</strong></td>
                       <td>{h.name}</td>
                       <td>{h.site === 'ALL' ? 'All Sites' : h.site}</td>
                       <td><span className="tag holiday">Government Holiday</span></td>
@@ -954,6 +1040,188 @@ export default function Attendance({ employees, attendance, setAttendance, holid
         </div>
       )}
 
+      {mode === 'sickleave' && (
+        <div className="panel">
+          <div className="bar">
+            <div>
+              <h3 style={{ margin: 0 }}>Sick Leave — Date Range Entry</h3>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Select an employee, From Date, and To Date to automatically mark individual daily <strong>Sick Leave</strong> records for every date in the range.
+              </p>
+            </div>
+            {slDateList.length > 0 && !slInvalidRange && (
+              <span className="tag leave sl-duration-badge">
+                Total: {slDateList.length} Day{slDateList.length === 1 ? '' : 's'}
+              </span>
+            )}
+          </div>
+
+          {!(canAdd || canEdit) ? (
+            <div className="alert">Your role does not have permission to mark Sick Leave attendance.</div>
+          ) : (
+            <form
+              className="sl-range-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSickLeaveSubmit('');
+              }}
+            >
+              <div className="form">
+                <label>
+                  Employee *
+                  <select
+                    required
+                    value={slEmpId}
+                    onChange={(e) => {
+                      setSlEmpId(e.target.value);
+                      setSlMsg('');
+                      setSlErr('');
+                      setSlConflicts(null);
+                    }}
+                  >
+                    <option value="">-- Choose an employee --</option>
+                    {filteredEmployees.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.code} - {e.name} ({e.designation}){e.site ? ` • ${e.site}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  From Date (DD-MM-YYYY: {formatDateDMY(slFrom)}) *
+                  <input
+                    type="date"
+                    required
+                    value={slFrom}
+                    min={canPrevDate ? undefined : t}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSlFrom(val);
+                      if (val && slTo && slTo < val) setSlTo(val);
+                      setSlMsg('');
+                      setSlErr('');
+                      setSlConflicts(null);
+                    }}
+                  />
+                </label>
+                <label>
+                  To Date (DD-MM-YYYY: {formatDateDMY(slTo)}) *
+                  <input
+                    type="date"
+                    required
+                    value={slTo}
+                    min={slFrom || (canPrevDate ? undefined : t)}
+                    onChange={(e) => {
+                      setSlTo(e.target.value);
+                      setSlMsg('');
+                      setSlErr('');
+                      setSlConflicts(null);
+                    }}
+                  />
+                </label>
+                <label>
+                  Reason (optional)
+                  <input
+                    type="text"
+                    maxLength={300}
+                    placeholder="e.g. Fever, medical checkup, hospitalization..."
+                    value={slReason}
+                    onChange={(e) => {
+                      setSlReason(e.target.value);
+                      setSlMsg('');
+                    }}
+                  />
+                </label>
+              </div>
+
+              {slInvalidRange && (
+                <div className="alert">To Date ({formatDateDMY(slTo)}) cannot be earlier than From Date ({formatDateDMY(slFrom)}).</div>
+              )}
+              {slOverLimit && (
+                <div className="alert">Date range cannot exceed 366 days at once.</div>
+              )}
+              {slPastBlocked && (
+                <div className="alert">Your role does not have Previous Date Attendance permission to mark past dates.</div>
+              )}
+
+              {!slInvalidRange && !slOverLimit && slDateList.length > 0 && (
+                <div className="sl-preview-box">
+                  <div className="sl-preview-head">
+                    <strong>
+                      {formatDateDMY(slFrom)} to {formatDateDMY(slTo)} — {slDateList.length} day{slDateList.length === 1 ? '' : 's'} will be marked as Sick Leave
+                    </strong>
+                  </div>
+                  <div className="sl-date-chips">
+                    {slDateList.slice(0, 14).map((d) => (
+                      <span key={d} className="tag leave">{formatDateDMY(d)}</span>
+                    ))}
+                    {slDateList.length > 14 && (
+                      <span className="tag future-pill">+{slDateList.length - 14} more day(s)</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {slConflicts && slConflicts.length > 0 && (
+                <div className="sl-conflict-box" role="alert">
+                  <p style={{ margin: '0 0 8px' }}>
+                    <strong>Attendance already exists for {slConflicts.length} date{slConflicts.length === 1 ? '' : 's'} in this range:</strong>
+                  </p>
+                  <div className="sl-date-chips" style={{ marginBottom: 10 }}>
+                    {slConflicts.map((c) => (
+                      <span key={c.date} className={`tag ${cat(c.status)}`}>
+                        {c.dmy} — {statusLabel(c.status)}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="bulk-quick-actions">
+                    <button
+                      type="button"
+                      className="btn-sm primary"
+                      disabled={slBusy}
+                      onClick={() => handleSickLeaveSubmit('skip')}
+                    >
+                      Skip Existing &amp; Save Remaining
+                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="btn-sm danger"
+                        disabled={slBusy}
+                        onClick={() => handleSickLeaveSubmit('overwrite')}
+                      >
+                        Overwrite Existing with Sick Leave
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={slBusy}
+                      onClick={() => setSlConflicts(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {slErr && <div className="alert">{slErr}</div>}
+              {slMsg && <div className="ok-banner">{slMsg}</div>}
+
+              <div className="row-end">
+                <button
+                  type="submit"
+                  className="primary btn-icon"
+                  disabled={slBusy || !slEmpId || slInvalidRange || slOverLimit || slPastBlocked}
+                >
+                  <CheckIcon /> {slBusy ? 'Saving...' : `Submit Sick Leave (${slDateList.length} Day${slDateList.length === 1 ? '' : 's'})`}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
       <div className="bar" style={{ marginTop: 22 }}>
         <h3>Saved Attendance Records ({list.length})</h3>
         <input
@@ -983,11 +1251,18 @@ export default function Attendance({ employees, attendance, setAttendance, holid
               const e = emp(a.empId);
               return (
                 <tr key={a.id}>
-                  <td>{a.date}</td>
+                  <td>{formatDateDMY(a.date)}</td>
                   <td>{e?.code || '-'}</td>
                   <td>{e?.name || 'Deleted Employee'}</td>
                   <td>{e?.designation || '-'}</td>
-                  <td><span className={`tag ${cat(a.status)}`}>{statusLabel(a.status)}</span></td>
+                  <td>
+                    <span className={`tag ${cat(a.status)}`}>{statusLabel(a.status)}</span>
+                    {a.reason && (
+                      <div className="muted" style={{ fontSize: 11, marginTop: 2, maxWidth: 180 }}>
+                        {a.reason}
+                      </div>
+                    )}
+                  </td>
                   <td>{a.inTime || '-'}</td>
                   <td>{a.outTime || '-'}</td>
                   <td className="actions">

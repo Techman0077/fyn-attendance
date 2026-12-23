@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { STATUS, cat, today, holidayAppliesToSite } from '../utils.js';
+import { STATUS, cat, today, formatDateDMY, holidayAppliesToSite } from '../utils.js';
 import { reportPdf, reportXlsx, overallReportPdf, overallReportXlsx, clientSummaryReportPdf, clientSummaryReportXlsx } from '../pdf.js';
 import { hasPerm } from '../lib/permissions.js';
 import { DownloadIcon } from './Icons.jsx';
@@ -109,14 +109,14 @@ export default function Reports({ employees, attendance, holidays = [], company,
     : mode === 'monthly'
       ? 'Monthly Attendance Report'
       : 'Employee-wise Attendance Report';
-  const sub = `Period: ${a} to ${b}${st ? ' | Status: ' + st : ''}`;
+  const sub = `Period: ${formatDateDMY(a)} to ${formatDateDMY(b)}${st ? ' | Status: ' + st : ''}`;
   const head = mode === 'employee'
     ? ['ID', 'Name', 'Designation', 'Present', 'Leave', 'Absent / LOP', 'Gov. Holiday', 'Sunday', 'Total']
     : ['Date', 'ID', 'Name', 'Designation', 'Client Site', 'Status', 'Check-in', 'Check-out'];
   const body = mode === 'employee'
     ? wise
     : rows.map((r) => [
-        r.date,
+        formatDateDMY(r.date),
         e(r.empId).code || '-',
         e(r.empId).name || '-',
         e(r.empId).designation || '-',
@@ -166,7 +166,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
     let sumAbsent = 0;
     let sumCL = 0;
     let sumSL = 0;
-    let sumPL = 0;
     let sumGH = 0;
     let sumSun = 0;
 
@@ -176,7 +175,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
       let absent = 0;
       let cl = 0;
       let sl = 0;
-      let pl = 0;
       let gh = 0;
       let sundays = 0;
 
@@ -185,13 +183,12 @@ export default function Reports({ employees, attendance, holidays = [], company,
         else if (r.status === 'Absent / LOP') absent += 1;
         else if (r.status === 'Casual Leave') cl += 1;
         else if (r.status === 'Sick Leave') sl += 1;
-        else if (r.status === 'Personal Leave') pl += 1;
         else if (r.status === 'Government Holiday') gh += 1;
         else if (r.status === 'Sunday') sundays += 1;
       });
 
       // Government Holidays & Sundays are strictly excluded from workingDays and Absent/LOP
-      const workingDays = present + absent + cl + sl + pl;
+      const workingDays = present + absent + cl + sl;
       const pct = workingDays > 0 ? (present / workingDays) * 100 : 0;
       const pctText = workingDays > 0 ? `${pct.toFixed(1)}%` : '0%';
 
@@ -200,7 +197,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
       sumAbsent += absent;
       sumCL += cl;
       sumSL += sl;
-      sumPL += pl;
       sumGH += gh;
       sumSun += sundays;
 
@@ -216,21 +212,20 @@ export default function Reports({ employees, attendance, holidays = [], company,
         absent,
         cl,
         sl,
-        pl,
         gh,
         sundays,
         pctText,
-        asArray: [idx + 1, x.code, x.name, x.designation || '-', x.site || '-', workingDays, present, absent, cl, sl, pl, gh, sundays, pctText],
+        asArray: [idx + 1, x.code, x.name, x.designation || '-', x.site || '-', workingDays, present, absent, cl, sl, gh, sundays, pctText],
       };
     });
 
     const overallPct = sumWorking > 0 ? (sumPresent / sumWorking) * 100 : 0;
     const overallPctText = sumWorking > 0 ? `${overallPct.toFixed(1)}%` : '0%';
-    const totalLeaves = sumCL + sumSL + sumPL;
+    const totalLeaves = sumCL + sumSL;
 
     const rangeLabel = allTime
-      ? `All Time (up to ${t})`
-      : `${effectiveFrom || 'Start'} to ${effectiveTo}${ovTo > t ? ` (future dates after ${t} excluded)` : ''}`;
+      ? `All Time (up to ${formatDateDMY(t)})`
+      : `${effectiveFrom ? formatDateDMY(effectiveFrom) : 'Start'} to ${formatDateDMY(effectiveTo)}${ovTo > t ? ` (future dates after ${formatDateDMY(t)} excluded)` : ''}`;
 
     const overallHead = [
       'S.No',
@@ -243,7 +238,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
       'Absent / LOP',
       'CL',
       'SL',
-      'PL',
       'Gov. Hol.',
       'Sundays',
       'Att. %',
@@ -261,7 +255,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
         absent: sumAbsent,
         casualLeave: sumCL,
         sickLeave: sumSL,
-        personalLeave: sumPL,
         totalLeaves,
         govHolidays: sumGH,
         sundays: sumSun,
@@ -276,7 +269,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
     ['Total Absent / LOP', overallData.summary.absent, '#dc2626'],
     ['Casual Leave (CL)', overallData.summary.casualLeave, '#ca8a04'],
     ['Sick Leave (SL)', overallData.summary.sickLeave, '#d97706'],
-    ['Personal Leave (PL)', overallData.summary.personalLeave, '#eab308'],
     ['Gov. Holidays', overallData.summary.govHolidays, '#7c3aed'],
     ['Total Sundays', overallData.summary.sundays, '#f97316'],
     ['Overall Attendance %', overallData.summary.pctText, '#0f766e'],
@@ -324,7 +316,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
     let totalAbsent = 0;
     let totalCL = 0;
     let totalSL = 0;
-    let totalPL = 0;
     let totalGH = 0;
     let totalSun = 0;
 
@@ -340,24 +331,22 @@ export default function Reports({ employees, attendance, holidays = [], company,
           absent: 0,
           cl: 0,
           sl: 0,
-          pl: 0,
           gh: 0,
           sundays: 0,
         });
       }
 
       const recs = byEmp.get(x.id) || [];
-      let p = 0; let ab = 0; let cl = 0; let sl = 0; let pl = 0; let gh = 0; let su = 0;
+      let p = 0; let ab = 0; let cl = 0; let sl = 0; let gh = 0; let su = 0;
       recs.forEach((r) => {
         if (r.status === 'Present') p += 1;
         else if (r.status === 'Absent / LOP') ab += 1;
         else if (r.status === 'Casual Leave') cl += 1;
         else if (r.status === 'Sick Leave') sl += 1;
-        else if (r.status === 'Personal Leave') pl += 1;
         else if (r.status === 'Government Holiday') gh += 1;
         else if (r.status === 'Sunday') su += 1;
       });
-      const wd = p + ab + cl + sl + pl;
+      const wd = p + ab + cl + sl;
       const pct = wd > 0 ? `${((p / wd) * 100).toFixed(1)}%` : '0%';
 
       const bucket = bySite.get(siteKey);
@@ -367,7 +356,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
       bucket.absent += ab;
       bucket.cl += cl;
       bucket.sl += sl;
-      bucket.pl += pl;
       bucket.gh += gh;
       bucket.sundays += su;
 
@@ -376,7 +364,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
       totalAbsent += ab;
       totalCL += cl;
       totalSL += sl;
-      totalPL += pl;
       totalGH += gh;
       totalSun += su;
 
@@ -392,11 +379,10 @@ export default function Reports({ employees, attendance, holidays = [], company,
         absent: ab,
         cl,
         sl,
-        pl,
         gh,
         sundays: su,
         pctText: pct,
-        asArray: [idx + 1, x.code, x.name, x.designation || '-', siteName, wd, p, ab, cl, sl, pl, gh, su, pct],
+        asArray: [idx + 1, x.code, x.name, x.designation || '-', siteName, wd, p, ab, cl, sl, gh, su, pct],
       });
     });
 
@@ -408,19 +394,19 @@ export default function Reports({ employees, attendance, holidays = [], company,
           ...r,
           sno: idx + 1,
           pctText: pct,
-          asArray: [idx + 1, r.site, r.employees, r.workingDays, r.present, r.absent, r.cl, r.sl, r.pl, r.gh, r.sundays, pct],
+          asArray: [idx + 1, r.site, r.employees, r.workingDays, r.present, r.absent, r.cl, r.sl, r.gh, r.sundays, pct],
         };
       });
 
     const pctText = totalWorking > 0 ? `${((totalPresent / totalWorking) * 100).toFixed(1)}%` : '0%';
     const rangeLabel = clAllTime
-      ? `All Time (up to ${t})`
-      : `${effectiveFrom || 'Start'} to ${effectiveTo}${clTo > t ? ` (future dates after ${t} excluded)` : ''}`;
+      ? `All Time (up to ${formatDateDMY(t)})`
+      : `${effectiveFrom ? formatDateDMY(effectiveFrom) : 'Start'} to ${formatDateDMY(effectiveTo)}${clTo > t ? ` (future dates after ${formatDateDMY(t)} excluded)` : ''}`;
 
     return {
       selectedSite: clientSite,
       rangeLabel,
-      head: ['S.No', 'Client Site', 'Employees', 'Working Days', 'Present', 'Absent / LOP', 'CL', 'SL', 'PL', 'Gov. Hol.', 'Sundays', 'Att. %'],
+      head: ['S.No', 'Client Site', 'Employees', 'Working Days', 'Present', 'Absent / LOP', 'CL', 'SL', 'Gov. Hol.', 'Sundays', 'Att. %'],
       siteRows,
       rows: siteRows.map((r) => r.asArray),
       summary: {
@@ -431,15 +417,14 @@ export default function Reports({ employees, attendance, holidays = [], company,
         absent: totalAbsent,
         casualLeave: totalCL,
         sickLeave: totalSL,
-        personalLeave: totalPL,
-        totalLeaves: totalCL + totalSL + totalPL,
+        totalLeaves: totalCL + totalSL,
         govHolidays: totalGH,
         sundays: totalSun,
         pctText,
       },
       employeeExportData: {
         rangeLabel: `${clientSite ? `Client: ${clientSite} | ` : ''}${rangeLabel}`,
-        head: ['S.No', 'Employee ID', 'Employee Name', 'Designation', 'Site', 'Working Days', 'Present', 'Absent / LOP', 'CL', 'SL', 'PL', 'Gov. Hol.', 'Sundays', 'Att. %'],
+        head: ['S.No', 'Employee ID', 'Employee Name', 'Designation', 'Site', 'Working Days', 'Present', 'Absent / LOP', 'CL', 'SL', 'Gov. Hol.', 'Sundays', 'Att. %'],
         empRows: empBreakdown,
         rows: empBreakdown.map((r) => r.asArray),
         summary: {
@@ -449,8 +434,7 @@ export default function Reports({ employees, attendance, holidays = [], company,
           absent: totalAbsent,
           casualLeave: totalCL,
           sickLeave: totalSL,
-          personalLeave: totalPL,
-          totalLeaves: totalCL + totalSL + totalPL,
+          totalLeaves: totalCL + totalSL,
           govHolidays: totalGH,
           sundays: totalSun,
           pctText,
@@ -469,9 +453,9 @@ export default function Reports({ employees, attendance, holidays = [], company,
     fn(clientData.employeeExportData, company);
   };
 
-  const clientNumCols = new Set([0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  const clientNumCols = new Set([0, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-  const overallNumCols = new Set([0, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  const overallNumCols = new Set([0, 5, 6, 7, 8, 9, 10, 11, 12]);
 
   return (
     <div>
@@ -575,7 +559,7 @@ export default function Reports({ employees, attendance, holidays = [], company,
             </div>
             <h3>Overall Attendance Report — Employee Summary</h3>
             <p className="muted">
-              Range: {overallData.rangeLabel} | Attendance % = (Present / Working Days) × 100 | Working Days = P + A + CL + SL + PL
+              Range: {overallData.rangeLabel} | Attendance % = (Present / Working Days) × 100 | Working Days = P + A + CL + SL
             </p>
             <table className="report-table">
               <thead>
@@ -598,7 +582,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><span className="c-absent"><strong>{r.absent}</strong></span></td>
                     <td className="num-col">{r.cl}</td>
                     <td className="num-col">{r.sl}</td>
-                    <td className="num-col">{r.pl}</td>
                     <td className="num-col"><span className="c-holiday"><strong>{r.gh}</strong></span></td>
                     <td className="num-col"><span className="c-sunday"><strong>{r.sundays}</strong></span></td>
                     <td className="num-col"><strong>{r.pctText}</strong></td>
@@ -619,7 +602,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><strong>{overallData.summary.absent}</strong></td>
                     <td className="num-col"><strong>{overallData.summary.casualLeave}</strong></td>
                     <td className="num-col"><strong>{overallData.summary.sickLeave}</strong></td>
-                    <td className="num-col"><strong>{overallData.summary.personalLeave}</strong></td>
                     <td className="num-col"><strong className="c-holiday">{overallData.summary.govHolidays}</strong></td>
                     <td className="num-col"><strong>{overallData.summary.sundays}</strong></td>
                     <td className="num-col"><strong>{overallData.summary.pctText}</strong></td>
@@ -881,7 +863,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><span className="c-absent"><strong>{r.absent}</strong></span></td>
                     <td className="num-col">{r.cl}</td>
                     <td className="num-col">{r.sl}</td>
-                    <td className="num-col">{r.pl}</td>
                     <td className="num-col"><span className="c-holiday"><strong>{r.gh}</strong></span></td>
                     <td className="num-col"><span className="c-sunday"><strong>{r.sundays}</strong></span></td>
                     <td className="num-col"><strong>{r.pctText}</strong></td>
@@ -903,7 +884,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><strong>{clientData.summary.absent}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.casualLeave}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.sickLeave}</strong></td>
-                    <td className="num-col"><strong>{clientData.summary.personalLeave}</strong></td>
                     <td className="num-col"><strong className="c-holiday">{clientData.summary.govHolidays}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.sundays}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.pctText}</strong></td>
@@ -936,7 +916,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><span className="c-absent"><strong>{r.absent}</strong></span></td>
                     <td className="num-col">{r.cl}</td>
                     <td className="num-col">{r.sl}</td>
-                    <td className="num-col">{r.pl}</td>
                     <td className="num-col"><span className="c-holiday"><strong>{r.gh}</strong></span></td>
                     <td className="num-col"><span className="c-sunday"><strong>{r.sundays}</strong></span></td>
                     <td className="num-col"><strong>{r.pctText}</strong></td>
@@ -957,7 +936,6 @@ export default function Reports({ employees, attendance, holidays = [], company,
                     <td className="num-col"><strong>{clientData.summary.absent}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.casualLeave}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.sickLeave}</strong></td>
-                    <td className="num-col"><strong>{clientData.summary.personalLeave}</strong></td>
                     <td className="num-col"><strong className="c-holiday">{clientData.summary.govHolidays}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.sundays}</strong></td>
                     <td className="num-col"><strong>{clientData.summary.pctText}</strong></td>

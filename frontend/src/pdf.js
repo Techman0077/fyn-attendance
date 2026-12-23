@@ -459,7 +459,7 @@ export function reportXlsx(title, subtitle, head, body, co, options = {}) {
 }
 
 // ============================================================================
-// OVERALL ATTENDANCE REPORT (14 columns, exact 269mm A4 landscape alignment)
+// OVERALL ATTENDANCE REPORT (13 columns, exact 269mm A4 landscape alignment)
 // ============================================================================
 export async function overallReportPdf(data, co) {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -503,7 +503,7 @@ export async function overallReportPdf(data, co) {
     ['Employees', String(s.totalEmployees), [29, 78, 216]],
     ['Present', String(s.present), [22, 163, 74]],
     ['Absent / LOP', String(s.absent), [220, 38, 38]],
-    ['Leave (CL/SL/PL)', `${s.totalLeaves} (${s.casualLeave}/${s.sickLeave}/${s.personalLeave})`, [202, 138, 4]],
+    ['Leave (CL/SL)', `${s.totalLeaves} (${s.casualLeave}/${s.sickLeave})`, [202, 138, 4]],
     ['Gov. Holidays', String(s.govHolidays || 0), [124, 58, 237]],
     ['Sundays', String(s.sundays), [234, 88, 12]],
     ['Attendance %', s.pctText, [15, 118, 110]],
@@ -532,22 +532,21 @@ export async function overallReportPdf(data, co) {
     doc.text(val, cx + 2.2, 54.1);
   });
 
-  // 14 columns summing to EXACTLY 269mm (A4 landscape usable width)
+  // 13 columns summing to EXACTLY 269mm (A4 landscape usable width)
   const columnStyles = {
     0: { cellWidth: 10, halign: 'center' },  // S.No
-    1: { cellWidth: 21, halign: 'left' },    // Emp ID
-    2: { cellWidth: 36, halign: 'left' },    // Emp Name
-    3: { cellWidth: 27, halign: 'left' },    // Designation
-    4: { cellWidth: 23, halign: 'left' },    // Site
-    5: { cellWidth: 18, halign: 'center' },  // Working Days
-    6: { cellWidth: 17, halign: 'center' },  // Present
-    7: { cellWidth: 19, halign: 'center' },  // Absent / LOP
-    8: { cellWidth: 15, halign: 'center' },  // CL
-    9: { cellWidth: 15, halign: 'center' },  // SL
-    10: { cellWidth: 15, halign: 'center' }, // PL
-    11: { cellWidth: 17, halign: 'center' }, // Gov. Hol.
-    12: { cellWidth: 16, halign: 'center' }, // Sundays
-    13: { cellWidth: 20, halign: 'center', fontStyle: 'bold' }, // Att. %
+    1: { cellWidth: 22, halign: 'left' },    // Emp ID
+    2: { cellWidth: 38, halign: 'left' },    // Emp Name
+    3: { cellWidth: 29, halign: 'left' },    // Designation
+    4: { cellWidth: 25, halign: 'left' },    // Site
+    5: { cellWidth: 19, halign: 'center' },  // Working Days
+    6: { cellWidth: 18, halign: 'center' },  // Present
+    7: { cellWidth: 20, halign: 'center' },  // Absent / LOP
+    8: { cellWidth: 16, halign: 'center' },  // CL
+    9: { cellWidth: 16, halign: 'center' },  // SL
+    10: { cellWidth: 18, halign: 'center' }, // Gov. Hol.
+    11: { cellWidth: 17, halign: 'center' }, // Sundays
+    12: { cellWidth: 21, halign: 'center', fontStyle: 'bold' }, // Att. %
   };
 
   const alignments = Object.fromEntries(
@@ -570,7 +569,6 @@ export async function overallReportPdf(data, co) {
     { content: String(s.absent), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: String(s.casualLeave), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: String(s.sickLeave), styles: { halign: 'center', fontStyle: 'bold' } },
-    { content: String(s.personalLeave), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: String(s.govHolidays || 0), styles: { halign: 'center', fontStyle: 'bold', textColor: [109, 40, 217] } },
     { content: String(s.sundays), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: s.pctText, styles: { halign: 'center', fontStyle: 'bold' } },
@@ -616,7 +614,7 @@ export async function overallReportPdf(data, co) {
     },
     columnStyles,
     didParseCell(hookData) {
-      if (hookData.section === 'body' && hookData.column.index === 11 && Number(hookData.cell.raw) > 0) {
+      if (hookData.section === 'body' && hookData.column.index === 10 && Number(hookData.cell.raw) > 0) {
         hookData.cell.styles.textColor = [109, 40, 217];
         hookData.cell.styles.fontStyle = 'bold';
       }
@@ -640,7 +638,6 @@ export function overallReportXlsx(data, co) {
     s.absent,
     s.casualLeave,
     s.sickLeave,
-    s.personalLeave,
     s.govHolidays || 0,
     s.sundays,
     s.pctText,
@@ -659,7 +656,6 @@ export function overallReportXlsx(data, co) {
       'Overall Leave Count',
       'Casual Leave (CL)',
       'Sick Leave (SL)',
-      'Personal Leave (PL)',
       'Gov. Holidays',
       'Overall Sundays',
       'Total Working Days',
@@ -672,7 +668,6 @@ export function overallReportXlsx(data, co) {
       s.totalLeaves,
       s.casualLeave,
       s.sickLeave,
-      s.personalLeave,
       s.govHolidays || 0,
       s.sundays,
       s.workingDays,
@@ -711,7 +706,7 @@ export function overallReportXlsx(data, co) {
 }
 
 // ============================================================================
-// CLIENT-WISE ATTENDANCE SUMMARY REPORT (12 columns, exact 269mm A4 landscape)
+// CLIENT-WISE ATTENDANCE SUMMARY REPORT (11 columns, exact 269mm A4 landscape)
 // ============================================================================
 export async function clientSummaryReportPdf(data, co) {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -749,20 +744,19 @@ export async function clientSummaryReportPdf(data, co) {
   doc.setTextColor(90, 96, 110);
   doc.text(`Date Range: ${data.rangeLabel}`, 14, 39.5);
 
-  // 12 columns summing to EXACTLY 269mm
+  // 11 columns summing to EXACTLY 269mm
   const columnStyles = {
     0: { cellWidth: 12, halign: 'center' },  // S.No
-    1: { cellWidth: 53, halign: 'left' },    // Client Site
-    2: { cellWidth: 20, halign: 'center' },  // Employees
-    3: { cellWidth: 22, halign: 'center' },  // Working Days
-    4: { cellWidth: 20, halign: 'center' },  // Present
-    5: { cellWidth: 22, halign: 'center' },  // Absent / LOP
-    6: { cellWidth: 18, halign: 'center' },  // CL
-    7: { cellWidth: 18, halign: 'center' },  // SL
-    8: { cellWidth: 18, halign: 'center' },  // PL
-    9: { cellWidth: 22, halign: 'center' },  // Gov. Hol.
-    10: { cellWidth: 20, halign: 'center' }, // Sundays
-    11: { cellWidth: 24, halign: 'center', fontStyle: 'bold' }, // Att. %
+    1: { cellWidth: 59, halign: 'left' },    // Client Site
+    2: { cellWidth: 21, halign: 'center' },  // Employees
+    3: { cellWidth: 23, halign: 'center' },  // Working Days
+    4: { cellWidth: 21, halign: 'center' },  // Present
+    5: { cellWidth: 23, halign: 'center' },  // Absent / LOP
+    6: { cellWidth: 20, halign: 'center' },  // CL
+    7: { cellWidth: 20, halign: 'center' },  // SL
+    8: { cellWidth: 24, halign: 'center' },  // Gov. Hol.
+    9: { cellWidth: 21, halign: 'center' },  // Sundays
+    10: { cellWidth: 25, halign: 'center', fontStyle: 'bold' }, // Att. %
   };
 
   const alignments = Object.fromEntries(
@@ -787,7 +781,6 @@ export async function clientSummaryReportPdf(data, co) {
     { content: String(s.absent), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: String(s.casualLeave), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: String(s.sickLeave), styles: { halign: 'center', fontStyle: 'bold' } },
-    { content: String(s.personalLeave), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: String(s.govHolidays || 0), styles: { halign: 'center', fontStyle: 'bold', textColor: [109, 40, 217] } },
     { content: String(s.sundays), styles: { halign: 'center', fontStyle: 'bold' } },
     { content: s.pctText, styles: { halign: 'center', fontStyle: 'bold' } },
@@ -833,7 +826,7 @@ export async function clientSummaryReportPdf(data, co) {
     },
     columnStyles,
     didParseCell(hookData) {
-      if (hookData.section === 'body' && hookData.column.index === 9 && Number(hookData.cell.raw) > 0) {
+      if (hookData.section === 'body' && hookData.column.index === 8 && Number(hookData.cell.raw) > 0) {
         hookData.cell.styles.textColor = [109, 40, 217];
         hookData.cell.styles.fontStyle = 'bold';
       }
@@ -858,7 +851,6 @@ export function clientSummaryReportXlsx(data, co) {
     s.absent,
     s.casualLeave,
     s.sickLeave,
-    s.personalLeave,
     s.govHolidays || 0,
     s.sundays,
     s.pctText,

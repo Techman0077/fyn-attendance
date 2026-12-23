@@ -14,7 +14,47 @@ const mapAtt = (r) => ({
   status: r.status,
   inTime: r.in_time || '',
   outTime: r.out_time || '',
+  reason: r.reason || '',
 });
+
+const ALLOWED_STATUSES = new Set([
+  'Present',
+  'Absent / LOP',
+  'Casual Leave',
+  'Sick Leave',
+  'Sunday',
+  'Government Holiday',
+]);
+
+function isValidIsoDate(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(str || ''))) return false;
+  const [y, m, d] = str.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function formatDateDMY(iso) {
+  if (!isValidIsoDate(iso)) return String(iso || '');
+  const [y, m, d] = iso.split('-');
+  return `${d}-${m}-${y}`;
+}
+
+// Timezone-safe inclusive YYYY-MM-DD enumeration using pure UTC calendar math
+function enumerateDateRange(fromDate, toDate) {
+  const [fy, fm, fd] = fromDate.split('-').map(Number);
+  const [ty, tm, td] = toDate.split('-').map(Number);
+  const startMs = Date.UTC(fy, fm - 1, fd);
+  const endMs = Date.UTC(ty, tm - 1, td);
+  const dates = [];
+  for (let ms = startMs; ms <= endMs; ms += 86400000) {
+    const dt = new Date(ms);
+    const y = dt.getUTCFullYear();
+    const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(dt.getUTCDate()).padStart(2, '0');
+    dates.push(`${y}-${m}-${day}`);
+  }
+  return dates;
+}
 
 const todayStr = () => {
   const d = new Date();
@@ -66,6 +106,15 @@ router.post(
       if (!item.empId || !item.date || !item.status) {
         return res.status(400).json({ error: 'empId, date, and status are required for each entry.' });
       }
+      if (item.status === 'Personal Leave') {
+        return res.status(400).json({ error: 'Personal Leave has been removed from the system.' });
+      }
+      if (!ALLOWED_STATUSES.has(item.status)) {
+        return res.status(400).json({ error: `Invalid attendance status: ${item.status}` });
+      }
+      if (!isValidIsoDate(item.date)) {
+        return res.status(400).json({ error: `Invalid date format: ${item.date}` });
+      }
       if (!isEmployeeAccessible(req, item.empId)) {
         return res.status(403).json({
           error: 'Access denied: you cannot mark attendance for an employee not allocated to your account.',
@@ -101,6 +150,7 @@ router.post(
             status: item.status,
             in_time: inTime,
             out_time: outTime,
+            ...(item.reason !== undefined ? { reason: String(item.reason || '').trim().slice(0, 300) } : {}),
             marked_by: req.user.id,
             updated_at: now,
           },
@@ -130,6 +180,160 @@ router.post(
     });
 
     res.json({ attendance: saved });
+  })
+);
+
+// Sick Leave Date Range: creates individual daily attendance records for every date in [fromDate, toDate]
+router.post(
+  '/sick-leave-range',
+  requireAuth,
+  requireAnyPerm(['attendance.add', 'attendance.edit']),
+  asyncHandler(async (req, res) => {
+    const empId = String(req.body?.empId || '').trim();
+    const fromDate = String(req.body?.fromDate || '').trim();
+    const toDate = String(req.body?.toDate || '').trim();
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+    const conflictMode = String(req.body?.conflictMode || '').trim().toLowerCase(); // '' | 'skip' | 'overwrite'
+
+    if (!empId) return res.status(400).json({ error: 'Please select an employee.' });
+    if (!isEmployeeAccessible(req, empId)) {
+      return res.status(403).json({
+        error: 'Access denied: you cannot mark Sick Leave for an employee not allocated to your account.',
+      });
+    }
+    const empExists = await col('employees').findOne({ id: empId }, { projection: { _id: 0, id: 1, code: 1, name: 1 } });
+    if (!empExists) return res.status(404).json({ error: 'Employee not found.' });
+
+    if (!isValidIsoDate(fromDate) || !isValidIsoDate(toDate)) {
+      return res.status(400).json({ error: 'Please provide valid From Date and To Date.' });
+    }
+    if (toDate < fromDate) {
+      return res.status(400).json({ error: 'To Date cannot be earlier than From Date.' });
+    }
+
+    const dates = enumerateDateRange(fromDate, toDate);
+    if (dates.length > 366) {
+      return res.status(400).json({ error: 'Date range cannot exceed 366 days at once.' });
+    }
+
+    const today = todayStr();
+    const isSuper = req.access.is_super_admin;
+    const canAdd = isSuper || req.permSet.has('attendance.add');
+    const canEdit = isSuper || req.permSet.has('attendance.edit');
+    const canPrev = isSuper || req.permSet.has('attendance.previous_date');
+
+    if (dates.some((d) => d < today) && !canPrev) {
+      return res.status(403).json({
+        error: 'Permission denied: Previous Date Attendance access required to mark past dates.',
+      });
+    }
+
+    const attCol = col('attendance');
+    const existingRows = await attCol
+      .find({ emp_id: empId, date: { $in: dates } }, { projection: { _id: 0 } })
+      .sort({ date: 1 })
+      .toArray();
+    const existingByDate = new Map(existingRows.map((r) => [r.date, r]));
+
+    // Require explicit user choice before overwriting existing attendance records
+    if (existingRows.length > 0 && conflictMode !== 'skip' && conflictMode !== 'overwrite') {
+      const conflicts = existingRows.map((r) => ({
+        date: r.date,
+        dmy: formatDateDMY(r.date),
+        status: r.status,
+      }));
+      return res.status(409).json({
+        error: `Attendance already exists for ${conflicts.length} date(s) in this range (${conflicts.map((c) => c.dmy).join(', ')}).`,
+        conflicts,
+        totalDays: dates.length,
+      });
+    }
+
+    const datesToWrite = dates.filter((d) => {
+      const hasExisting = existingByDate.has(d);
+      if (hasExisting && conflictMode === 'skip') return false;
+      return true;
+    });
+
+    if (!datesToWrite.length) {
+      return res.json({
+        ok: true,
+        totalDays: dates.length,
+        savedCount: 0,
+        skippedCount: existingRows.length,
+        dates: [],
+        attendance: [],
+      });
+    }
+
+    for (const d of datesToWrite) {
+      const hasExisting = existingByDate.has(d);
+      if (hasExisting && !canEdit) {
+        return res.status(403).json({ error: 'Permission denied: attendance.edit required to overwrite existing dates.' });
+      }
+      if (!hasExisting && !canAdd) {
+        return res.status(403).json({ error: 'Permission denied: attendance.add required to add new Sick Leave dates.' });
+      }
+    }
+
+    const now = nowSqlDateTime();
+    const savedIds = [];
+    for (const d of datesToWrite) {
+      const existing = existingByDate.get(d);
+      const id = existing?.id || shortId();
+      await attCol.updateOne(
+        { emp_id: empId, date: d },
+        {
+          $set: {
+            status: 'Sick Leave',
+            in_time: '',
+            out_time: '',
+            reason,
+            marked_by: req.user.id,
+            updated_at: now,
+          },
+          $setOnInsert: {
+            id,
+            emp_id: empId,
+            date: d,
+            created_at: now,
+          },
+        },
+        { upsert: true }
+      );
+      savedIds.push(id);
+    }
+
+    const savedDocs = await attCol
+      .find({ id: { $in: savedIds } }, { projection: { _id: 0 } })
+      .sort({ date: 1 })
+      .toArray();
+    const saved = savedDocs.map(mapAtt);
+
+    await logActivity({
+      userId: req.user.id,
+      username: req.user.username,
+      action: 'Sick Leave Range Saved',
+      module: 'Attendance',
+      details: {
+        employee_code: empExists.code,
+        employee_name: empExists.name,
+        from: formatDateDMY(fromDate),
+        to: formatDateDMY(toDate),
+        days_saved: saved.length,
+        days_skipped: dates.length - datesToWrite.length,
+        reason: reason || null,
+      },
+    });
+
+    res.json({
+      ok: true,
+      totalDays: dates.length,
+      savedCount: saved.length,
+      skippedCount: dates.length - datesToWrite.length,
+      dates: datesToWrite,
+      attendance: saved,
+    });
   })
 );
 
