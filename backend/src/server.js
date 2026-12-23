@@ -30,10 +30,21 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'Origin'],
+  maxAge: 86400,
   optionsSuccessStatus: 204,
 };
 
+function ensureCorsHeaders(req, res) {
+  const origin = req.headers.origin;
+  if (origin && allowedOriginsSet.has(normalizeOrigin(origin))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  }
+}
+
+// Mount CORS and explicit preflight handling BEFORE all body parsers, static handlers, and API routes
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '15mb' }));
@@ -55,17 +66,40 @@ app.use('/api/holidays', holidaysRoutes);
 app.use('/api/qr', qrRoutes);
 app.use('/api/media', mediaRoutes);
 
-app.use((err, req, res, next) => {
-  console.error(err);
-  res.status(500).json({ error: err?.message || 'Internal server error' });
+app.use((req, res) => {
+  ensureCorsHeaders(req, res);
+  res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });
 });
 
+app.use((err, req, res, next) => {
+  ensureCorsHeaders(req, res);
+  console.error(err);
+  res.status(err?.status || 500).json({ error: err?.message || 'Internal server error' });
+});
+
+async function initDatabaseWithRetry(maxAttempts = 3, delayMs = 2000) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await initDatabase();
+      return;
+    } catch (err) {
+      lastErr = err;
+      console.error(`[DB] Connection attempt ${attempt}/${maxAttempts} failed:`, err.message);
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function start() {
-  await initDatabase();
+  await initDatabaseWithRetry();
   await initSuperAdminFromEnv();
 
-  const server = app.listen(CONFIG.port, () => {
-    console.log(`Attendance Backend running on http://localhost:${CONFIG.port}`);
+  const server = app.listen(CONFIG.port, '0.0.0.0', () => {
+    console.log(`Attendance Backend running on http://0.0.0.0:${CONFIG.port}`);
     console.log(`[CORS] Allowed origins: ${CONFIG.allowedOrigins.join(', ')}`);
     console.log(`[Storage] Persistent media storage: ${getMediaStorageMode()}`);
   });
