@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1d4ed8" />
+    <title>Fynsea Attendance — Offline</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f3f5f9;
+        color: #16202f;
+        font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+        padding: 20px;
+        text-align: center;
+      }
+      .card {
+        max-width: 380px;
+        background: #fff;
+        border: 1px solid #e3e7ee;
+        border-radius: 14px;
+        padding: 28px 24px;
+        box-shadow: 0 8px 24px rgba(15, 27, 45, 0.08);
+      }
+      .badge {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 14px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, #1d4ed8, #0f1b2d);
+        color: #fff;
+        font-size: 30px;
+        font-weight: 700;
+        line-height: 56px;
+      }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      p { font-size: 14px; color: #667085; margin: 0 0 18px; line-height: 1.5; }
+      button {
+        background: #1d4ed8;
+        color: #fff;
+        border: 0;
+        border-radius: 8px;
+        padding: 10px 20px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">F</div>
+      <h1>You're Offline</h1>
+      <p>Fynsea Attendance needs an internet connection to load live attendance data. Please check your connection and try again.</p>
+      <button type="button" onclick="window.location.reload()">Retry Connection</button>
+    </div>
+  </body>
+</html>
