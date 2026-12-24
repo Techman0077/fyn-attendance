@@ -115,6 +115,22 @@ export function fitSingleLinePt(text, maxMm, startPt = 11.5, minPt = 6) {
   }
 }
 
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+
+export function validateImageFile(file, maxMb = 5) {
+  if (!file) return 'No image file selected.';
+  const typeOk = ALLOWED_IMAGE_TYPES.has(String(file.type || '').toLowerCase());
+  const extOk = ALLOWED_IMAGE_EXT_RE.test(String(file.name || ''));
+  if (!typeOk && !extOk) {
+    return 'Unsupported format. Please choose a PNG, JPG, JPEG, or WEBP image.';
+  }
+  if (file.size > maxMb * 1024 * 1024) {
+    return `Image is too large. Please upload a file under ${maxMb} MB.`;
+  }
+  return '';
+}
+
 // Resize an uploaded image. mode "cover" crops to w x h (JPEG); "contain" keeps ratio (PNG).
 export const loadImage = (file, w, h, mode) => new Promise((res, rej) => {
   const r = new FileReader();

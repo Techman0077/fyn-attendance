@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { CONFIG, normalizeOrigin } from './config.js';
-import { closeDatabase, initDatabase } from './db/connection.js';
+import { closeDatabase, getDb, initDatabase } from './db/connection.js';
 import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
@@ -50,8 +50,22 @@ app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '15mb' }));
 app.use('/uploads', express.static(CONFIG.uploadsDir));
 
-app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'attendance-system-backend', database: CONFIG.mongoDbName });
+app.get('/api/health', async (req, res) => {
+  let dbConnected = false;
+  try {
+    await getDb().command({ ping: 1 });
+    dbConnected = true;
+  } catch {
+    dbConnected = false;
+  }
+  res.status(dbConnected ? 200 : 503).json({
+    ok: dbConnected,
+    service: 'attendance-system-backend',
+    database: CONFIG.mongoDbName,
+    db_connected: dbConnected,
+    storage: getMediaStorageMode(),
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.use('/api/auth', authRoutes);

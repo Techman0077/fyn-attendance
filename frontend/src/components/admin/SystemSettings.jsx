@@ -84,7 +84,7 @@ export default function SystemSettings({ settings, onReload }) {
       <div className="info-banner" style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginTop: 18 }}>
         <ShieldIcon size={20} />
         <div>
-          <strong>Security Policy Active:</strong> Public registration is disabled. Passwords are stored exclusively as Supabase Auth hashes. Row Level Security (RLS) enforces role permissions on every table, and audit logs are append-only.
+          <strong>Security Policy Active:</strong> Public registration is disabled. Passwords are stored securely as salted hashes in MongoDB. JWT authentication and backend Role-Based Access Control (RBAC) enforce permissions and employee allocations on every API route, and audit logs are append-only.
         </div>
       </div>
 

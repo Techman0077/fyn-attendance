@@ -88,14 +88,20 @@ export default function ThemeManagement({
       } else if (!themeObj.is_preset) {
         await saveThemeRecord(themeObj);
       }
+      const nextColors = themeObj.config?.colors || DEFAULT_THEME_CONFIG.colors;
+      const loginStyleMode = themeObj.style_type === 'dark_mode' ? 'dark' : 'light';
       await updateAppSettings(
-        { active_theme_id: targetId, colors: themeObj.config.colors },
+        {
+          active_theme_id: targetId,
+          colors: nextColors,
+          login_config: { styleMode: loginStyleMode },
+        },
         'Theme Applied',
         'Theme Management'
       );
       setPreviewing(false);
       onPreviewTheme?.(null);
-      setMsg(`Applied theme "${themeObj.name}". It will persist across logout and login.`);
+      setMsg(`Applied theme "${themeObj.name}". It is saved in MongoDB and applies across the entire website.`);
       await onReload();
     } catch (error) {
       setErr(error?.message || 'Failed to apply theme.');
@@ -342,6 +348,45 @@ export default function ThemeManagement({
                 Card Shadow
                 <input value={editor.config.cardShadow} onChange={(e) => updateCfg('cardShadow', e.target.value)} />
               </label>
+            </div>
+
+            {/* Theme Colors Section */}
+            <div className="morphism-box">
+              <h4 style={{ margin: '0 0 10px' }}>Theme Color Palette</h4>
+              <div className="form">
+                {[
+                  ['primary', 'Primary Colour'],
+                  ['secondary', 'Secondary Colour'],
+                  ['background', 'Background'],
+                  ['sidebar', 'Sidebar'],
+                  ['header', 'Header'],
+                  ['button', 'Button'],
+                  ['text', 'Text Colour'],
+                  ['accent', 'Accent Colour'],
+                  ['cardBackground', 'Card Background'],
+                  ['border', 'Border Colour'],
+                ].map(([key, label]) => {
+                  const val = editor.config.colors?.[key] || '#1d4ed8';
+                  const hexVal = /^#[0-9a-fA-F]{6}$/.test(val) ? val : '#1d4ed8';
+                  return (
+                    <label key={key}>
+                      {label}
+                      <div className="pw">
+                        <input
+                          type="color"
+                          value={hexVal}
+                          onChange={(e) => updateSub('colors', key, e.target.value)}
+                        />
+                        <input
+                          value={val}
+                          onChange={(e) => updateSub('colors', key, e.target.value)}
+                          placeholder="#hex or gradient"
+                        />
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Morphism Customization Section */}

@@ -9,7 +9,7 @@ import {
   fetchAttendance,
   fetchHolidays,
   updateAppSettings,
-  uploadAssetToStorage,
+  uploadImageAsset,
   resolveAssetUrl,
   signOutUser,
 } from './lib/api.js';
@@ -71,6 +71,8 @@ export default function App() {
     active_theme_id: null,
   });
   const [publicBootstrap, setPublicBootstrap] = useState({
+    ok: true,
+    error: '',
     branding: DEFAULT_BRANDING,
     colors: DEFAULT_COLORS,
     login_config: DEFAULT_LOGIN_CONFIG,
@@ -104,6 +106,19 @@ export default function App() {
       setEmployees(emps);
       setAttendance(atts);
       setHolidays(hols);
+      // Keep bootstrap snapshot synced so logout immediately reflects the latest theme/logo
+      const nextTheme = loadedSettings.active_theme_id
+        ? loadedThemes.find((t) => t.id === loadedSettings.active_theme_id) || null
+        : null;
+      setPublicBootstrap({
+        ok: true,
+        error: '',
+        branding: loadedSettings.branding,
+        colors: loadedSettings.colors,
+        login_config: loadedSettings.login_config,
+        active_theme_id: loadedSettings.active_theme_id,
+        active_theme: nextTheme,
+      });
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) {
         setAuthToken('');
@@ -208,7 +223,8 @@ export default function App() {
   const handleSaveCompany = async (nextCompany) => {
     let logoVal = nextCompany.logo || '';
     if (logoVal && logoVal.startsWith('data:')) {
-      logoVal = await uploadAssetToStorage(logoVal, 'branding');
+      const uploaded = await uploadImageAsset(logoVal, 'branding');
+      logoVal = uploaded.rawUrl || uploaded.url;
     }
     const nextBranding = {
       ...settings.branding,
@@ -217,8 +233,10 @@ export default function App() {
       companyLogo: logoVal,
       companyAddress: nextCompany.address || '',
     };
-    await updateAppSettings({ branding: nextBranding }, 'Customer / Company Details Updated', 'Customer Details');
-    setSettings((p) => ({ ...p, branding: nextBranding }));
+    const res = await updateAppSettings({ branding: nextBranding }, 'Customer / Company Details Updated', 'Customer Details');
+    const savedBranding = res?.settings?.branding || { ...nextBranding, companyLogo: resolveAssetUrl(logoVal) };
+    setSettings((p) => ({ ...p, branding: savedBranding }));
+    setPublicBootstrap((p) => ({ ...p, branding: savedBranding }));
   };
 
   const handleLogout = async () => {
@@ -258,6 +276,8 @@ export default function App() {
         <Login
           branding={publicBootstrap.branding}
           loginConfig={publicBootstrap.login_config}
+          activeTheme={publicBootstrap.active_theme}
+          backendWarning={publicBootstrap.ok === false ? 'Backend server is waking up or unreachable. Sign in again in a few seconds if it takes a moment.' : ''}
           onLoginSuccess={async (loginAccess) => {
             await loadAuthenticatedWorkspace(loginAccess);
           }}
@@ -333,7 +353,13 @@ export default function App() {
       {open && <div className="side-backdrop noprint" onClick={() => setOpen(false)} aria-hidden="true" />}
       <aside className={`side noprint ${open ? 'open' : ''}`}>
         <div className="brand">
-          {settings.branding?.companyLogo ? <img src={resolveAssetUrl(settings.branding.companyLogo)} alt="" /> : null}
+          {settings.branding?.companyLogo ? (
+            <img
+              src={resolveAssetUrl(settings.branding.companyLogo)}
+              alt={company.name || 'Company logo'}
+              onError={(e) => { e.currentTarget.style.display = 'none'; }}
+            />
+          ) : null}
           <span>{settings.branding?.appName || company.name || 'Attendance System'}</span>
           <button
             type="button"
@@ -365,6 +391,14 @@ export default function App() {
           <button type="button" className="menu btn-icon" aria-label="Open navigation menu" onClick={() => setOpen(!open)}>
             <HamburgerIcon size={18} />
           </button>
+          {company.logo && (
+            <img
+              src={company.logo}
+              alt=""
+              className="header-brand-logo"
+              onError={(e) => { e.currentTarget.style.display = 'none'; }}
+            />
+          )}
           <span className="header-subtext">{settings.branding?.headerText || 'Attendance Portal'}</span>
           {previewTheme && <span className="tag leave">Theme Preview Active</span>}
           <span className="user">

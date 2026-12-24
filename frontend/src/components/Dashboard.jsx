@@ -22,7 +22,7 @@ function getStatusBadgeClass(statusKey) {
   return 'pending';
 }
 
-export default function Dashboard({ employees, attendance, holidays = [], access, welcomeText, onNavigate }) {
+export default function Dashboard({ employees, attendance, holidays = [], company, access, welcomeText, onNavigate }) {
   const t = today();
   const [selectedDate, setSelectedDate] = useState(t);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'present' | 'absent' | 'leave' | 'holiday' | 'sunday'
@@ -161,7 +161,17 @@ export default function Dashboard({ employees, attendance, holidays = [], access
   return (
     <div>
       <div className="bar">
-        <h2 className="title">Dashboard <span className="muted">{formatDateDMY(selectedDate)}</span></h2>
+        <div className="dash-title-wrap">
+          {company?.logo && (
+            <img
+              src={company.logo}
+              alt={company.name || 'Company logo'}
+              className="dash-company-logo"
+              onError={(e) => { e.currentTarget.style.display = 'none'; }}
+            />
+          )}
+          <h2 className="title">Dashboard <span className="muted">{formatDateDMY(selectedDate)}</span></h2>
+        </div>
         <div className="date-picker-box">
           <label className="inline-label">
             <span>Date</span>

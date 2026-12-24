@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { signInWithUsername } from '../lib/api.js';
+import { checkBackendHealth, resolveAssetUrl, signInWithUsername } from '../lib/api.js';
 import { DEFAULT_BRANDING, DEFAULT_LOGIN_CONFIG } from '../lib/themes.js';
 import { LockIcon } from './Icons.jsx';
 
@@ -7,6 +7,8 @@ export default function Login({
   onLoginSuccess,
   branding = DEFAULT_BRANDING,
   loginConfig = DEFAULT_LOGIN_CONFIG,
+  activeTheme = null,
+  backendWarning = '',
   previewMode = false,
 }) {
   const [u, setU] = useState('');
@@ -14,16 +16,21 @@ export default function Login({
   const [show, setShow] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [logoBroken, setLogoBroken] = useState(false);
+  const [wakingMsg, setWakingMsg] = useState('');
 
   const cfg = { ...DEFAULT_LOGIN_CONFIG, ...loginConfig };
   const brand = { ...DEFAULT_BRANDING, ...branding };
-  const logoSrc = cfg.logo || brand.loginLogo || brand.companyLogo;
+  const logoSrc = resolveAssetUrl(cfg.logo || brand.loginLogo || brand.companyLogo);
+  const bgImg = resolveAssetUrl(cfg.backgroundImage || '');
   const appTitle = cfg.appName || brand.appName || 'Attendance Management';
-  const isDark = cfg.styleMode === 'dark';
+  const themeIsDark = activeTheme?.style_type === 'dark_mode';
+  const isDark = cfg.styleMode === 'dark' || (themeIsDark && cfg.styleMode !== 'light');
+  const effectiveBtnColor = cfg.buttonColor || activeTheme?.config?.colors?.button || activeTheme?.config?.colors?.primary || '#1d4ed8';
 
-  const sideStyle = cfg.backgroundImage
+  const sideStyle = bgImg
     ? {
-        backgroundImage: `linear-gradient(rgba(15, 27, 45, 0.72), rgba(15, 27, 45, 0.72)), url(${cfg.backgroundImage})`,
+        backgroundImage: `linear-gradient(rgba(15, 27, 45, 0.72), rgba(15, 27, 45, 0.72)), url(${bgImg})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
       }
@@ -38,11 +45,28 @@ export default function Login({
     }
     setBusy(true);
     setErr('');
+    setWakingMsg('');
+    const slowTimer = setTimeout(() => {
+      setWakingMsg('Connecting to backend server (may take a few seconds if waking from sleep)...');
+    }, 4000);
     try {
       const access = await signInWithUsername(u, p);
+      clearTimeout(slowTimer);
+      setWakingMsg('');
       onLoginSuccess?.(access);
     } catch (error) {
-      setErr(error?.message || 'Sign-in failed. Ensure the Node.js backend is running.');
+      clearTimeout(slowTimer);
+      setWakingMsg('');
+      if (error?.isNetworkError) {
+        const health = await checkBackendHealth();
+        if (health.ok) {
+          setErr('Server just woke up and is ready. Please click Sign in again.');
+        } else {
+          setErr(error?.message || 'Unable to reach the backend server. Please try again in a few seconds.');
+        }
+      } else {
+        setErr(error?.message || 'Sign-in failed. Please verify your username and password.');
+      }
     } finally {
       setBusy(false);
     }
@@ -53,9 +77,13 @@ export default function Login({
       className={`login-wrap login-mode-${isDark ? 'dark' : 'light'} ${previewMode ? 'login-preview-box' : ''}`}
     >
       <div className="login-side" style={sideStyle}>
-        {logoSrc && (
+        {logoSrc && !logoBroken && (
           <div className="login-brand-logo">
-            <img src={logoSrc} alt={appTitle} />
+            <img
+              src={logoSrc}
+              alt={appTitle}
+              onError={() => setLogoBroken(true)}
+            />
           </div>
         )}
         <h1>{appTitle}</h1>
@@ -105,13 +133,15 @@ export default function Login({
             </div>
           </label>
 
-          {err && <div className="alert">{err}</div>}
+          {backendWarning && !err && <div className="info-banner" style={{ margin: 0 }}>{backendWarning}</div>}
+          {wakingMsg && <div className="info-banner" style={{ margin: 0 }}>{wakingMsg}</div>}
+          {err && <div className="alert" style={{ margin: 0 }}>{err}</div>}
 
           <button
             className="primary"
             type="submit"
             disabled={busy}
-            style={{ background: cfg.buttonColor || '#1d4ed8', borderColor: cfg.buttonColor || '#1d4ed8' }}
+            style={{ background: effectiveBtnColor, borderColor: effectiveBtnColor }}
           >
             {busy ? 'Signing in...' : 'Sign in'}
           </button>

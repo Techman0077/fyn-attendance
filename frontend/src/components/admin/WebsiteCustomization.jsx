@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { loadImage } from '../../utils.js';
+import { loadImage, validateImageFile } from '../../utils.js';
 import { DEFAULT_BRANDING, DEFAULT_COLORS } from '../../lib/themes.js';
-import { updateAppSettings } from '../../lib/api.js';
+import { resolveAssetUrl, updateAppSettings, uploadImageAsset } from '../../lib/api.js';
 import { CheckIcon } from '../Icons.jsx';
 
 const COLOR_FIELDS = [
@@ -34,11 +34,18 @@ export default function WebsiteCustomization({ settings, onReload }) {
 
   const uploadImg = async (field, file, w = 400, h = 400) => {
     if (!file) return;
+    const validationErr = validateImageFile(file, 5);
+    if (validationErr) {
+      setErr(validationErr);
+      return;
+    }
+    setErr('');
+    setMsg('');
     try {
       const dataUrl = await loadImage(file, w, h, 'contain');
       setB(field, dataUrl);
     } catch {
-      setErr('Could not process that image file.');
+      setErr('Could not process that image file. Try a different PNG, JPG, JPEG, or WEBP file.');
     }
   };
 
@@ -47,12 +54,21 @@ export default function WebsiteCustomization({ settings, onReload }) {
     setErr('');
     setMsg('');
     try {
-      await updateAppSettings(
-        { branding: brand, colors },
+      const nextBrand = { ...brand };
+      for (const field of ['companyLogo', 'loginLogo', 'favicon']) {
+        if (nextBrand[field] && String(nextBrand[field]).startsWith('data:')) {
+          const uploaded = await uploadImageAsset(nextBrand[field], 'branding');
+          nextBrand[field] = uploaded.rawUrl || uploaded.url;
+        }
+      }
+      const res = await updateAppSettings(
+        { branding: nextBrand, colors },
         'Website Customization Saved',
         'Website Customization'
       );
-      setMsg('Website branding and color customization saved and applied globally.');
+      if (res?.settings?.branding) setBrand({ ...DEFAULT_BRANDING, ...res.settings.branding });
+      if (res?.settings?.colors) setColors({ ...DEFAULT_COLORS, ...res.settings.colors });
+      setMsg('Website branding, logo, and color customization saved permanently and applied globally.');
       await onReload();
     } catch (error) {
       setErr(error?.message || 'Failed to save website customization.');
@@ -105,33 +121,46 @@ export default function WebsiteCustomization({ settings, onReload }) {
 
         <div className="form" style={{ marginTop: 14 }}>
           <div className="photo-up">
-            {brand.companyLogo ? <img className="preview logo" src={brand.companyLogo} alt="Company logo" /> : <span className="preview ph">No logo</span>}
+            {brand.companyLogo ? (
+              <img className="preview logo" src={resolveAssetUrl(brand.companyLogo)} alt="Company logo" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+            ) : (
+              <span className="preview ph">No logo</span>
+            )}
             <div>
               <label className="filebtn">
-                Company Logo
-                <input type="file" accept="image/*" hidden onChange={(e) => uploadImg('companyLogo', e.target.files[0])} />
+                {brand.companyLogo ? 'Replace Company Logo' : 'Upload Company Logo'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadImg('companyLogo', e.target.files[0]); e.target.value = ''; }} />
               </label>
+              <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>PNG, JPG, JPEG, or WEBP (max 5 MB)</div>
               {brand.companyLogo && <button type="button" className="ghost" onClick={() => setB('companyLogo', '')}>Remove</button>}
             </div>
           </div>
 
           <div className="photo-up">
-            {brand.loginLogo ? <img className="preview logo" src={brand.loginLogo} alt="Login logo" /> : <span className="preview ph">No logo</span>}
+            {brand.loginLogo ? (
+              <img className="preview logo" src={resolveAssetUrl(brand.loginLogo)} alt="Login logo" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+            ) : (
+              <span className="preview ph">No logo</span>
+            )}
             <div>
               <label className="filebtn">
-                Login Page Logo
-                <input type="file" accept="image/*" hidden onChange={(e) => uploadImg('loginLogo', e.target.files[0])} />
+                {brand.loginLogo ? 'Replace Login Logo' : 'Login Page Logo'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadImg('loginLogo', e.target.files[0]); e.target.value = ''; }} />
               </label>
               {brand.loginLogo && <button type="button" className="ghost" onClick={() => setB('loginLogo', '')}>Remove</button>}
             </div>
           </div>
 
           <div className="photo-up">
-            {brand.favicon ? <img className="preview logo" src={brand.favicon} alt="Favicon" style={{ width: 56, height: 56 }} /> : <span className="preview ph" style={{ width: 56, height: 56 }}>Icon</span>}
+            {brand.favicon ? (
+              <img className="preview logo" src={resolveAssetUrl(brand.favicon)} alt="Favicon" style={{ width: 56, height: 56 }} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+            ) : (
+              <span className="preview ph" style={{ width: 56, height: 56 }}>Icon</span>
+            )}
             <div>
               <label className="filebtn">
-                Favicon
-                <input type="file" accept="image/*" hidden onChange={(e) => uploadImg('favicon', e.target.files[0], 128, 128)} />
+                {brand.favicon ? 'Replace Favicon' : 'Favicon'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadImg('favicon', e.target.files[0], 128, 128); e.target.value = ''; }} />
               </label>
               {brand.favicon && <button type="button" className="ghost" onClick={() => setB('favicon', '')}>Remove</button>}
             </div>
@@ -172,7 +201,7 @@ export default function WebsiteCustomization({ settings, onReload }) {
         <div className="live-site-preview" style={{ background: colors.background, color: colors.text, borderColor: colors.border }}>
           <div className="lsp-side" style={{ background: colors.sidebar }}>
             <div className="lsp-brand">
-              {brand.companyLogo && <img src={brand.companyLogo} alt="" />}
+              {brand.companyLogo && <img src={resolveAssetUrl(brand.companyLogo)} alt="" />}
               <span>{brand.appName || 'App Name'}</span>
             </div>
             <div className="lsp-nav-item active" style={{ background: colors.primary }}>Dashboard</div>

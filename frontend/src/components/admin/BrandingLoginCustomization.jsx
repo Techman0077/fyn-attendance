@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { loadImage } from '../../utils.js';
+import { loadImage, validateImageFile } from '../../utils.js';
 import { DEFAULT_BRANDING, DEFAULT_LOGIN_CONFIG } from '../../lib/themes.js';
-import { updateAppSettings } from '../../lib/api.js';
+import { resolveAssetUrl, updateAppSettings, uploadImageAsset } from '../../lib/api.js';
 import Login from '../Login.jsx';
 import { CheckIcon } from '../Icons.jsx';
 
@@ -22,12 +22,19 @@ export default function BrandingLoginCustomization({ settings, onReload }) {
 
   const uploadImg = async (target, field, file, maxW = 600, maxH = 600, mode = 'contain') => {
     if (!file) return;
+    const validationErr = validateImageFile(file, 5);
+    if (validationErr) {
+      setErr(validationErr);
+      return;
+    }
+    setErr('');
+    setMsg('');
     try {
       const dataUrl = await loadImage(file, maxW, maxH, mode);
       if (target === 'brand') setB(field, dataUrl);
       else setL(field, dataUrl);
     } catch {
-      setErr('Could not process that image.');
+      setErr('Could not process that image. Please choose a valid PNG, JPG, JPEG, or WEBP file.');
     }
   };
 
@@ -36,12 +43,28 @@ export default function BrandingLoginCustomization({ settings, onReload }) {
     setErr('');
     setMsg('');
     try {
-      await updateAppSettings(
-        { branding: brand, login_config: loginCfg },
+      const nextBrand = { ...brand };
+      const nextLogin = { ...loginCfg };
+      for (const field of ['companyLogo', 'loginLogo', 'favicon']) {
+        if (nextBrand[field] && String(nextBrand[field]).startsWith('data:')) {
+          const uploaded = await uploadImageAsset(nextBrand[field], 'branding');
+          nextBrand[field] = uploaded.rawUrl || uploaded.url;
+        }
+      }
+      for (const field of ['logo', 'backgroundImage']) {
+        if (nextLogin[field] && String(nextLogin[field]).startsWith('data:')) {
+          const uploaded = await uploadImageAsset(nextLogin[field], 'branding');
+          nextLogin[field] = uploaded.rawUrl || uploaded.url;
+        }
+      }
+      const res = await updateAppSettings(
+        { branding: nextBrand, login_config: nextLogin },
         'Logo & Login Page Customized',
         'Logo & Branding'
       );
-      setMsg('Logo, branding, and login page customization published.');
+      if (res?.settings?.branding) setBrand({ ...DEFAULT_BRANDING, ...res.settings.branding });
+      if (res?.settings?.login_config) setLoginCfg({ ...DEFAULT_LOGIN_CONFIG, ...res.settings.login_config });
+      setMsg('Logo, branding, and login page customization saved permanently and published.');
       await onReload();
     } catch (error) {
       setErr(error?.message || 'Failed to save changes.');
@@ -123,22 +146,31 @@ export default function BrandingLoginCustomization({ settings, onReload }) {
 
         <div className="form" style={{ marginTop: 14 }}>
           <div className="photo-up">
-            {loginCfg.logo ? <img className="preview logo" src={loginCfg.logo} alt="Login logo" /> : <span className="preview ph">No logo</span>}
+            {loginCfg.logo ? (
+              <img className="preview logo" src={resolveAssetUrl(loginCfg.logo)} alt="Login logo" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+            ) : (
+              <span className="preview ph">No logo</span>
+            )}
             <div>
               <label className="filebtn">
-                Login Logo
-                <input type="file" accept="image/*" hidden onChange={(e) => uploadImg('login', 'logo', e.target.files[0])} />
+                {loginCfg.logo ? 'Replace Login Logo' : 'Login Logo'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadImg('login', 'logo', e.target.files[0]); e.target.value = ''; }} />
               </label>
+              <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>PNG, JPG, JPEG, or WEBP (max 5 MB)</div>
               {loginCfg.logo && <button type="button" className="ghost" onClick={() => setL('logo', '')}>Remove</button>}
             </div>
           </div>
 
           <div className="photo-up">
-            {loginCfg.backgroundImage ? <img className="preview logo" src={loginCfg.backgroundImage} alt="BG" /> : <span className="preview ph">No BG</span>}
+            {loginCfg.backgroundImage ? (
+              <img className="preview logo" src={resolveAssetUrl(loginCfg.backgroundImage)} alt="BG" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+            ) : (
+              <span className="preview ph">No BG</span>
+            )}
             <div>
               <label className="filebtn">
-                Background Image
-                <input type="file" accept="image/*" hidden onChange={(e) => uploadImg('login', 'backgroundImage', e.target.files[0], 1200, 900, 'cover')} />
+                {loginCfg.backgroundImage ? 'Replace Background' : 'Background Image'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadImg('login', 'backgroundImage', e.target.files[0], 1200, 900, 'cover'); e.target.value = ''; }} />
               </label>
               {loginCfg.backgroundImage && <button type="button" className="ghost" onClick={() => setL('backgroundImage', '')}>Remove</button>}
             </div>

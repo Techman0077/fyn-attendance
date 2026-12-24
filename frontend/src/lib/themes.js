@@ -121,6 +121,29 @@ export function hexToRgba(hex, alpha = 1) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+export function isColorDark(colorStr) {
+  if (!colorStr || typeof colorStr !== 'string') return false;
+  const s = colorStr.trim();
+  const hexMatch = /#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/.exec(s);
+  let r; let g; let b;
+  if (hexMatch) {
+    let h = hexMatch[1];
+    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+    r = parseInt(h.slice(0, 2), 16);
+    g = parseInt(h.slice(2, 4), 16);
+    b = parseInt(h.slice(4, 6), 16);
+  } else {
+    const rgbMatch = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (!rgbMatch) return false;
+    r = Number(rgbMatch[1]);
+    g = Number(rgbMatch[2]);
+    b = Number(rgbMatch[3]);
+  }
+  // Perceived luminance formula
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum < 0.48;
+}
+
 export function applyThemeAndSettings(branding = {}, colors = {}, theme = null) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -139,10 +162,35 @@ export function applyThemeAndSettings(branding = {}, colors = {}, theme = null) 
   root.style.setProperty('--card', mergedColors.cardBackground || '#ffffff');
   root.style.setProperty('--line', mergedColors.border || '#e3e7ee');
 
-  // Muted ink adjusted for dark vs light background
-  const isDark = styleType === 'dark_mode' || (mergedColors.text || '').toLowerCase() === '#f1f5f9';
+  // Detect dark theme reliably via style_type or actual background/card luminance
+  const isDark =
+    styleType === 'dark_mode' ||
+    isColorDark(mergedColors.background) ||
+    isColorDark(mergedColors.cardBackground);
+
+  root.style.setProperty('color-scheme', isDark ? 'dark' : 'light');
   root.style.setProperty('--mute', isDark ? '#94a3b8' : '#667085');
   root.style.setProperty('--surface-alt', isDark ? '#1e293b' : '#f7f9fc');
+  root.style.setProperty('--input-bg', isDark ? '#0f172a' : (mergedColors.cardBackground || '#ffffff'));
+  root.style.setProperty('--ph-bg', isDark ? '#1e293b' : '#e6e9f0');
+  root.style.setProperty('--future-bg', isDark ? '#1e293b' : '#eef1f6');
+  root.style.setProperty('--future-fg', isDark ? '#cbd5e1' : '#475467');
+  root.style.setProperty('--badge-soft-bg', isDark ? 'rgba(59, 130, 246, 0.18)' : '#eff6ff');
+  root.style.setProperty('--badge-soft-fg', isDark ? '#93c5fd' : (mergedColors.primary || '#1d4ed8'));
+  root.style.setProperty('--badge-soft-bd', isDark ? 'rgba(59, 130, 246, 0.4)' : '#bfdbfe');
+  root.style.setProperty('--alert-bg', isDark ? 'rgba(220, 38, 38, 0.16)' : '#fef3f2');
+  root.style.setProperty('--alert-fg', isDark ? '#fca5a5' : '#b42318');
+  root.style.setProperty('--alert-bd', isDark ? 'rgba(248, 113, 113, 0.4)' : '#fecdca');
+  root.style.setProperty('--info-bg', isDark ? 'rgba(59, 130, 246, 0.16)' : '#eff6ff');
+  root.style.setProperty('--info-fg', isDark ? '#93c5fd' : '#1e40af');
+  root.style.setProperty('--info-bd', isDark ? 'rgba(96, 165, 250, 0.4)' : '#bfdbfe');
+  root.style.setProperty('--ok-bg', isDark ? 'rgba(22, 163, 74, 0.16)' : '#ecfdf3');
+  root.style.setProperty('--ok-fg', isDark ? '#86efac' : '#067647');
+  root.style.setProperty('--ok-bd', isDark ? 'rgba(74, 222, 128, 0.4)' : '#abefc6');
+  root.style.setProperty('--pending-bg', isDark ? 'rgba(217, 119, 6, 0.18)' : '#fffbeb');
+  root.style.setProperty('--pending-fg', isDark ? '#fcd34d' : '#92400e');
+  root.style.setProperty('--pending-bd', isDark ? 'rgba(251, 191, 36, 0.4)' : '#fcd34d');
+  root.setAttribute('data-color-mode', isDark ? 'dark' : 'light');
 
   root.style.setProperty('--font-main', cfg.fontFamily || DEFAULT_THEME_CONFIG.fontFamily);
   root.style.setProperty('--font-size', `${Number(cfg.fontSize || 14)}px`);
@@ -157,7 +205,7 @@ export function applyThemeAndSettings(branding = {}, colors = {}, theme = null) 
   let effectiveBorder = `1px solid ${mergedColors.border || '#e3e7ee'}`;
 
   if (styleType === 'glassmorphism') {
-    effectiveCardBg = glass.cardBg || `rgba(255,255,255,${glass.transparency})`;
+    effectiveCardBg = glass.cardBg || (isDark ? `rgba(17,24,39,${glass.transparency})` : `rgba(255,255,255,${glass.transparency})`);
     effectiveShadow = `0 10px 32px rgba(15, 23, 42, ${glass.shadowIntensity})`;
     effectiveBorder = `1px solid rgba(255, 255, 255, ${glass.borderTransparency})`;
     root.style.setProperty('--glass-blur', `${Number(glass.blur ?? 14)}px`);

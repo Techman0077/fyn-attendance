@@ -7,7 +7,22 @@ import {
 } from './themes.js';
 
 const TOKEN_KEY = 'ams_jwt_token';
-const API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const PROD_BACKEND_FALLBACK = 'https://fynsea-attendance.onrender.com';
+
+function detectApiBase() {
+  const fromEnv = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (fromEnv) return fromEnv;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname || '';
+    // Ensure Vercel production never accidentally sends /api requests to itself
+    if (host.endsWith('.vercel.app')) return PROD_BACKEND_FALLBACK;
+  }
+  return '';
+}
+
+export const API_BASE = detectApiBase();
+const DEFAULT_TIMEOUT_MS = 25000;
+const AUTH_TIMEOUT_MS = 45000;
 
 export function getAuthToken() {
   try {
@@ -27,35 +42,141 @@ export function setAuthToken(token) {
 }
 
 export function resolveAssetUrl(url) {
-  if (!url) return '';
-  if (url.startsWith('data:') || url.startsWith('http://') || url.startsWith('https://')) return url;
-  if (url.startsWith('/') && API_BASE) return `${API_BASE}${url}`;
-  return url;
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:') || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') && API_BASE) return `${API_BASE}${trimmed}`;
+  return trimmed;
 }
 
-async function apiRequest(path, options = {}) {
+export function toStorableUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (API_BASE && trimmed.startsWith(`${API_BASE}/api/media/`)) {
+    return trimmed.slice(API_BASE.length);
+  }
+  return trimmed;
+}
+
+export function resolveBrandingUrls(branding = {}) {
+  return {
+    ...DEFAULT_BRANDING,
+    ...(branding || {}),
+    companyLogo: resolveAssetUrl(branding?.companyLogo || ''),
+    loginLogo: resolveAssetUrl(branding?.loginLogo || ''),
+    favicon: resolveAssetUrl(branding?.favicon || ''),
+  };
+}
+
+export function resolveLoginConfigUrls(loginConfig = {}) {
+  return {
+    ...DEFAULT_LOGIN_CONFIG,
+    ...(loginConfig || {}),
+    logo: resolveAssetUrl(loginConfig?.logo || ''),
+    backgroundImage: resolveAssetUrl(loginConfig?.backgroundImage || ''),
+  };
+}
+
+function isRetryableStatus(status) {
+  return status === 502 || status === 503 || status === 504;
+}
+
+function friendlyNetworkError(error, timedOut) {
+  if (timedOut) {
+    return 'The server took too long to respond (it may be waking up). Please wait a few seconds and try again.';
+  }
+  const msg = String(error?.message || '');
+  if (
+    error?.name === 'TypeError' ||
+    /failed to fetch|networkerror|load failed|fetch failed/i.test(msg)
+  ) {
+    return API_BASE
+      ? `Unable to reach backend server (${API_BASE}). It may be starting up or temporarily unavailable — please try again in a few seconds.`
+      : 'Unable to reach the backend server. Please verify the server is running and try again.';
+  }
+  return msg || 'Network request failed. Please try again.';
+}
+
+async function fetchWithTimeout(url, options = {}, { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      clearTimeout(timer);
+      if (isRetryableStatus(res.status) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      clearTimeout(timer);
+      timedOut = err?.name === 'AbortError';
+      lastErr = err;
+      if (attempt < retries && !timedOut) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      const wrapped = new Error(friendlyNetworkError(err, timedOut));
+      wrapped.isNetworkError = true;
+      wrapped.timedOut = timedOut;
+      throw wrapped;
+    }
+  }
+  throw lastErr;
+}
+
+async function apiRequest(path, options = {}, meta = {}) {
   const token = getAuthToken();
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
   };
-  if (token) {
+  if (token && !meta.skipAuth) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: 'include',
-    ...options,
-    headers,
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    {
+      credentials: 'include',
+      ...options,
+      headers,
+    },
+    {
+      timeoutMs: meta.timeoutMs || DEFAULT_TIMEOUT_MS,
+      retries: meta.retries !== undefined ? meta.retries : (options.method && options.method !== 'GET' ? 0 : 1),
+    }
+  );
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data?.error || `Request failed (${res.status})`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
+}
+
+export async function checkBackendHealth() {
+  try {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/api/health`,
+      { method: 'GET' },
+      { timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+    );
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && Boolean(data.ok), status: res.status, ...data };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Backend unavailable' };
+  }
 }
 
 // ============================================================================
@@ -63,16 +184,23 @@ async function apiRequest(path, options = {}) {
 // ============================================================================
 export async function fetchPublicBootstrap() {
   try {
-    const data = await apiRequest('/api/auth/bootstrap');
+    const data = await apiRequest(
+      '/api/auth/bootstrap',
+      {},
+      { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+    );
     return {
-      branding: { ...DEFAULT_BRANDING, ...(data.branding || {}) },
+      ok: true,
+      branding: resolveBrandingUrls(data.branding),
       colors: { ...DEFAULT_COLORS, ...(data.colors || {}) },
-      login_config: { ...DEFAULT_LOGIN_CONFIG, ...(data.login_config || {}) },
+      login_config: resolveLoginConfigUrls(data.login_config),
       active_theme_id: data.active_theme_id || null,
       active_theme: data.active_theme || null,
     };
-  } catch {
+  } catch (err) {
     return {
+      ok: false,
+      error: err?.message || '',
       branding: DEFAULT_BRANDING,
       colors: DEFAULT_COLORS,
       login_config: DEFAULT_LOGIN_CONFIG,
@@ -87,10 +215,14 @@ export async function signInWithUsername(username, password) {
   if (!cleanUsername || !password) {
     throw new Error('Username and password are required.');
   }
-  const data = await apiRequest('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ username: cleanUsername, password }),
-  });
+  const data = await apiRequest(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({ username: cleanUsername, password }),
+    },
+    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+  );
   setAuthToken(data.token);
   return data.access;
 }
@@ -126,9 +258,9 @@ export async function fetchAppSettingsAndThemes() {
   const s = data.settings || {};
   return {
     settings: {
-      branding: { ...DEFAULT_BRANDING, ...(s.branding || {}) },
+      branding: resolveBrandingUrls(s.branding),
       colors: { ...DEFAULT_COLORS, ...(s.colors || {}) },
-      login_config: { ...DEFAULT_LOGIN_CONFIG, ...(s.login_config || {}) },
+      login_config: resolveLoginConfigUrls(s.login_config),
       menu_config: Array.isArray(s.menu_config) && s.menu_config.length ? s.menu_config : DEFAULT_MENU_CONFIG,
       system_config: { ...DEFAULT_SYSTEM_CONFIG, ...(s.system_config || {}) },
       active_theme_id: s.active_theme_id || null,
@@ -138,10 +270,37 @@ export async function fetchAppSettingsAndThemes() {
 }
 
 export async function updateAppSettings(patch, auditAction = 'Settings Updated', auditModule = 'System Settings') {
-  return apiRequest('/api/settings', {
+  const cleanPatch = { ...patch };
+  if (cleanPatch.branding) {
+    cleanPatch.branding = {
+      ...cleanPatch.branding,
+      ...(cleanPatch.branding.companyLogo !== undefined ? { companyLogo: toStorableUrl(cleanPatch.branding.companyLogo) } : {}),
+      ...(cleanPatch.branding.loginLogo !== undefined ? { loginLogo: toStorableUrl(cleanPatch.branding.loginLogo) } : {}),
+      ...(cleanPatch.branding.favicon !== undefined ? { favicon: toStorableUrl(cleanPatch.branding.favicon) } : {}),
+    };
+  }
+  if (cleanPatch.login_config) {
+    cleanPatch.login_config = {
+      ...cleanPatch.login_config,
+      ...(cleanPatch.login_config.logo !== undefined ? { logo: toStorableUrl(cleanPatch.login_config.logo) } : {}),
+      ...(cleanPatch.login_config.backgroundImage !== undefined ? { backgroundImage: toStorableUrl(cleanPatch.login_config.backgroundImage) } : {}),
+    };
+  }
+  const res = await apiRequest('/api/settings', {
     method: 'PUT',
-    body: JSON.stringify({ patch, auditAction, auditModule }),
+    body: JSON.stringify({ patch: cleanPatch, auditAction, auditModule }),
   });
+  if (res.settings) {
+    res.settings = {
+      branding: resolveBrandingUrls(res.settings.branding),
+      colors: { ...DEFAULT_COLORS, ...(res.settings.colors || {}) },
+      login_config: resolveLoginConfigUrls(res.settings.login_config),
+      menu_config: Array.isArray(res.settings.menu_config) && res.settings.menu_config.length ? res.settings.menu_config : DEFAULT_MENU_CONFIG,
+      system_config: { ...DEFAULT_SYSTEM_CONFIG, ...(res.settings.system_config || {}) },
+      active_theme_id: res.settings.active_theme_id || null,
+    };
+  }
+  return res;
 }
 
 export async function saveThemeRecord(theme) {
@@ -219,23 +378,15 @@ export async function upsertAttendanceBatch(entries) {
 }
 
 export async function submitSickLeaveRange({ empId, fromDate, toDate, reason = '', conflictMode = '' }) {
-  const token = getAuthToken();
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/attendance/sick-leave-range`, {
-    credentials: 'include',
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ empId, fromDate, toDate, reason, conflictMode }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data?.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    err.conflicts = data?.conflicts || [];
+  try {
+    return await apiRequest('/api/attendance/sick-leave-range', {
+      method: 'POST',
+      body: JSON.stringify({ empId, fromDate, toDate, reason, conflictMode }),
+    });
+  } catch (err) {
+    err.conflicts = err?.data?.conflicts || [];
     throw err;
   }
-  return data;
 }
 
 export async function deleteAttendanceRecord(rec) {
@@ -409,27 +560,20 @@ export async function regenerateQrToken() {
 }
 
 export async function fetchPublicQrData(token) {
-  const res = await fetch(`${API_BASE}/api/qr/public/${encodeURIComponent(token)}`);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data?.error || `Could not load registration form (${res.status})`);
-    err.status = res.status;
-    throw err;
-  }
-  return data;
+  return apiRequest(
+    `/api/qr/public/${encodeURIComponent(token)}`,
+    {},
+    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+  );
 }
 
 export async function submitPublicQrEmployee(token, payload) {
-  const res = await fetch(`${API_BASE}/api/qr/public/${encodeURIComponent(token)}/submit`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data?.error || `Registration failed (${res.status})`);
-    err.status = res.status;
-    throw err;
-  }
-  return data;
+  return apiRequest(
+    `/api/qr/public/${encodeURIComponent(token)}/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 0 }
+  );
 }

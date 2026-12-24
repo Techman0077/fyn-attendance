@@ -83,7 +83,7 @@ export default function MenuManagement({ settings, roles, onReload }) {
         <div>
           <h3 style={{ margin: 0 }}>Menu &amp; Module Management</h3>
           <p className="muted" style={{ margin: '4px 0 0' }}>
-            Customize sidebar labels, icons, order, visibility, and role assignments. Backend Supabase RLS security checks remain enforced regardless of menu visibility.
+            Customize sidebar labels, icons, order, visibility, and role assignments. Backend RBAC security checks remain enforced regardless of menu visibility.
           </p>
         </div>
         <div className="action-group">

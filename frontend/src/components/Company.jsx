@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { loadImage } from '../utils.js';
+import { loadImage, validateImageFile } from '../utils.js';
 import { hasPerm } from '../lib/permissions.js';
 import { CheckIcon } from './Icons.jsx';
 
@@ -57,18 +57,40 @@ export default function Company({ company, setCompany, access }) {
             <textarea rows="3" disabled={!canEdit} value={f.address || ''} onChange={(e) => set('address', e.target.value)} />
           </label>
           <div className="full photo-up">
-            {f.logo ? <img className="preview logo" src={f.logo} alt="Logo" /> : <span className="preview ph">No logo</span>}
+            {f.logo ? (
+              <img
+                className="preview logo"
+                src={f.logo}
+                alt="Logo"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            ) : (
+              <span className="preview ph">No logo</span>
+            )}
             {canEdit && (
               <div>
                 <label className="filebtn">
-                  Upload company logo
+                  {f.logo ? 'Replace company logo' : 'Upload company logo'}
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     hidden
-                    onChange={async (e) => e.target.files[0] && set('logo', await loadImage(e.target.files[0], 400, 400, 'contain'))}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const vErr = validateImageFile(file, 5);
+                      if (vErr) { setErr(vErr); return; }
+                      try {
+                        const dataUrl = await loadImage(file, 400, 400, 'contain');
+                        set('logo', dataUrl);
+                      } catch {
+                        setErr('Could not process that image. Please choose a valid PNG, JPG, JPEG, or WEBP file.');
+                      }
+                    }}
                   />
                 </label>
+                <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>PNG, JPG, JPEG, or WEBP (max 5 MB)</div>
                 {f.logo && <button type="button" className="ghost" onClick={() => set('logo', '')}>Remove</button>}
               </div>
             )}

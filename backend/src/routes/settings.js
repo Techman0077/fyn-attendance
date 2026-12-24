@@ -4,7 +4,7 @@ import { requireAnyPerm, requireAuth, requirePerm } from '../middleware/auth.js'
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { uid } from '../utils/crypto.js';
-import { storeImageFromDataUrl } from '../utils/mediaStorage.js';
+import { isImageDataUrl, isTemporaryBlobUrl, storeImageFromDataUrl } from '../utils/mediaStorage.js';
 
 const router = Router();
 
@@ -18,6 +18,30 @@ const mapTheme = (t) => ({
   updated_at: t.updated_at,
 });
 
+async function persistMediaValue(value, folder = 'branding') {
+  if (value === undefined) return undefined;
+  if (value === null) return '';
+  const str = String(value).trim();
+  if (!str) return '';
+  if (isTemporaryBlobUrl(str)) {
+    throw new Error('Temporary browser image URLs cannot be saved. Please re-upload the image file.');
+  }
+  if (isImageDataUrl(str)) {
+    const saved = await storeImageFromDataUrl(str, { folder });
+    return saved.url;
+  }
+  return str;
+}
+
+const mapSettings = (s) => ({
+  branding: parseJsonField(s?.branding, {}),
+  colors: parseJsonField(s?.colors, {}),
+  login_config: parseJsonField(s?.login_config, {}),
+  menu_config: parseJsonField(s?.menu_config, []),
+  system_config: parseJsonField(s?.system_config, {}),
+  active_theme_id: s?.active_theme_id || null,
+});
+
 router.get(
   '/',
   requireAuth,
@@ -29,14 +53,7 @@ router.get(
       .toArray();
 
     res.json({
-      settings: {
-        branding: parseJsonField(s?.branding, {}),
-        colors: parseJsonField(s?.colors, {}),
-        login_config: parseJsonField(s?.login_config, {}),
-        menu_config: parseJsonField(s?.menu_config, []),
-        system_config: parseJsonField(s?.system_config, {}),
-        active_theme_id: s?.active_theme_id || null,
-      },
+      settings: mapSettings(s),
       themes: themeDocs.map(mapTheme),
     });
   })
@@ -58,14 +75,58 @@ router.put(
       updated_by: req.user.id,
       updated_at: nowSqlDateTime(),
     };
-    if (patch.branding !== undefined) updateFields.branding = patch.branding;
-    if (patch.colors !== undefined) updateFields.colors = patch.colors;
-    if (patch.login_config !== undefined) updateFields.login_config = patch.login_config;
+
+    try {
+      if (patch.branding !== undefined && typeof patch.branding === 'object' && patch.branding !== null) {
+        const curBranding = parseJsonField(cur.branding, {});
+        const nextBranding = { ...curBranding, ...patch.branding };
+        for (const field of ['companyLogo', 'loginLogo', 'favicon']) {
+          if (patch.branding[field] !== undefined) {
+            nextBranding[field] = await persistMediaValue(patch.branding[field], 'branding');
+          }
+        }
+        updateFields.branding = nextBranding;
+      }
+
+      if (patch.colors !== undefined && typeof patch.colors === 'object' && patch.colors !== null) {
+        const curColors = parseJsonField(cur.colors, {});
+        updateFields.colors = { ...curColors, ...patch.colors };
+      }
+
+      if (patch.login_config !== undefined && typeof patch.login_config === 'object' && patch.login_config !== null) {
+        const curLogin = parseJsonField(cur.login_config, {});
+        const nextLogin = { ...curLogin, ...patch.login_config };
+        for (const field of ['logo', 'backgroundImage']) {
+          if (patch.login_config[field] !== undefined) {
+            nextLogin[field] = await persistMediaValue(patch.login_config[field], 'branding');
+          }
+        }
+        updateFields.login_config = nextLogin;
+      }
+    } catch (err) {
+      return res.status(400).json({ error: err?.message || 'Failed to save uploaded image asset.' });
+    }
+
     if (patch.menu_config !== undefined) updateFields.menu_config = patch.menu_config;
-    if (patch.system_config !== undefined) updateFields.system_config = patch.system_config;
-    if (patch.active_theme_id !== undefined) updateFields.active_theme_id = patch.active_theme_id;
+    if (patch.system_config !== undefined && typeof patch.system_config === 'object' && patch.system_config !== null) {
+      const curSys = parseJsonField(cur.system_config, {});
+      updateFields.system_config = { ...curSys, ...patch.system_config };
+    }
+    if (patch.active_theme_id !== undefined) {
+      if (patch.active_theme_id) {
+        const exists = await col('themes').findOne(
+          { id: patch.active_theme_id },
+          { projection: { _id: 0, id: 1 } }
+        );
+        if (!exists) {
+          return res.status(400).json({ error: 'Selected theme was not found.' });
+        }
+      }
+      updateFields.active_theme_id = patch.active_theme_id || null;
+    }
 
     await col('app_settings').updateOne({ id: 'global' }, { $set: updateFields });
+    const updated = await col('app_settings').findOne({ id: 'global' }, { projection: { _id: 0 } });
 
     await logActivity({
       userId: req.user.id,
@@ -75,7 +136,7 @@ router.put(
       details: { keys: Object.keys(patch) },
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, settings: mapSettings(updated) });
   })
 );
 
