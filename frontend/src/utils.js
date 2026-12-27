@@ -46,7 +46,19 @@ export function findHolidaysOnDate(holidays, date) {
 }
 export const pad = (n) => String(n).padStart(2, '0');
 export const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export const today = () => ymd(new Date());
+const IST_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export const todayIST = (now = new Date()) => IST_DATE_FMT.format(now);
+export const today = () => todayIST();
+export const isAttendanceDateLocked = (dateStr, now = new Date()) => {
+  if (!dateStr) return false;
+  return String(dateStr).slice(0, 10) < todayIST(now);
+};
 
 // Format YYYY-MM-DD -> DD-MM-YYYY without timezone shifting
 export function formatDateDMY(iso) {

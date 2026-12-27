@@ -7,7 +7,27 @@ import { shortId } from '../utils/crypto.js';
 
 const router = Router();
 
-const mapAtt = (r) => ({
+const IST_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+// Current calendar date (YYYY-MM-DD) strictly in Asia/Kolkata (IST) timezone
+export function todayIST(now = new Date()) {
+  return IST_DATE_FORMATTER.format(now);
+}
+
+export function isAttendanceLocked(dateStr, now = new Date()) {
+  if (!isValidIsoDate(dateStr)) return false;
+  return String(dateStr).slice(0, 10) < todayIST(now);
+}
+
+const lockedMessage = (dateStr) =>
+  `Attendance for ${formatDateDMY(dateStr)} is permanently locked (automatic lock at 12:00 AM IST on the next day). Locked records cannot be edited, deleted, or modified by anyone.`;
+
+const mapAtt = (r, refTodayIST = todayIST()) => ({
   id: r.id,
   empId: r.emp_id,
   date: r.date,
@@ -15,6 +35,7 @@ const mapAtt = (r) => ({
   inTime: r.in_time || '',
   outTime: r.out_time || '',
   reason: r.reason || '',
+  locked: Boolean(r.date && r.date < refTodayIST),
 });
 
 const ALLOWED_STATUSES = new Set([
@@ -56,24 +77,17 @@ function enumerateDateRange(fromDate, toDate) {
   return dates;
 }
 
-const todayStr = () => {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
-
 router.get(
   '/',
   requireAuth,
   requireAnyPerm(['attendance.view', 'calendar.view', 'reports.view', 'dashboard.view']),
   asyncHandler(async (req, res) => {
+    const serverDateIST = todayIST();
     let filter = {};
     if (!req.access.is_super_admin) {
       const allowedIds = [...(req.allocatedEmployeeIds || [])];
       if (!allowedIds.length) {
-        return res.json({ attendance: [] });
+        return res.json({ attendance: [], serverDateIST });
       }
       filter = { emp_id: { $in: allowedIds } };
     }
@@ -81,7 +95,10 @@ router.get(
       .find(filter, { projection: { _id: 0 } })
       .sort({ date: -1 })
       .toArray();
-    res.json({ attendance: rows.map(mapAtt) });
+    res.json({
+      attendance: rows.map((r) => mapAtt(r, serverDateIST)),
+      serverDateIST,
+    });
   })
 );
 
@@ -93,11 +110,10 @@ router.post(
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
     if (!entries.length) return res.status(400).json({ error: 'No attendance entries supplied.' });
 
-    const today = todayStr();
+    const today = todayIST();
     const isSuper = Boolean(req.access.is_super_admin);
     const canAdd = isSuper || req.permSet.has('attendance.add');
     const canEdit = isSuper || req.permSet.has('attendance.edit');
-    const canPrev = isSuper;
 
     const attCol = col('attendance');
     const existingMap = new Map();
@@ -120,8 +136,13 @@ router.post(
           error: 'Access denied: you cannot mark attendance for an employee not allocated to your account.',
         });
       }
-      if (item.date < today && !canPrev) {
-        return res.status(403).json({ error: 'Only Super Admin can edit or mark previous date attendance.' });
+      // Automatic next-day lock (12:00 AM IST) — strictly applies to ALL users including Super Admin
+      if (item.date < today) {
+        return res.status(403).json({
+          error: lockedMessage(item.date),
+          code: 'ATTENDANCE_LOCKED',
+          locked: true,
+        });
       }
       const existing = await attCol.findOne(
         { emp_id: item.empId, date: item.date },
@@ -169,7 +190,7 @@ router.post(
     const savedRows = await attCol
       .find({ id: { $in: savedIds } }, { projection: { _id: 0 } })
       .toArray();
-    const saved = savedRows.map(mapAtt);
+    const saved = savedRows.map((r) => mapAtt(r, today));
 
     await logActivity({
       userId: req.user.id,
@@ -216,15 +237,17 @@ router.post(
       return res.status(400).json({ error: 'Date range cannot exceed 366 days at once.' });
     }
 
-    const today = todayStr();
+    const today = todayIST();
     const isSuper = Boolean(req.access.is_super_admin);
     const canAdd = isSuper || req.permSet.has('attendance.add');
     const canEdit = isSuper || req.permSet.has('attendance.edit');
-    const canPrev = isSuper;
 
-    if (dates.some((d) => d < today) && !canPrev) {
+    const lockedDate = dates.find((d) => d < today);
+    if (lockedDate) {
       return res.status(403).json({
-        error: 'Only Super Admin can mark Sick Leave for previous dates.',
+        error: lockedMessage(lockedDate),
+        code: 'ATTENDANCE_LOCKED',
+        locked: true,
       });
     }
 
@@ -308,7 +331,7 @@ router.post(
       .find({ id: { $in: savedIds } }, { projection: { _id: 0 } })
       .sort({ date: 1 })
       .toArray();
-    const saved = savedDocs.map(mapAtt);
+    const saved = savedDocs.map((r) => mapAtt(r, today));
 
     await logActivity({
       userId: req.user.id,
@@ -345,14 +368,17 @@ router.delete(
     const empId = String(req.query.empId || '');
     const date = String(req.query.date || '');
     if (!empId || !date) return res.status(400).json({ error: 'empId and date are required.' });
+    if (!isValidIsoDate(date)) return res.status(400).json({ error: `Invalid date format: ${date}` });
     if (!isEmployeeAccessible(req, empId)) {
       return res.status(403).json({
         error: 'Access denied: you cannot delete attendance for an unallocated employee.',
       });
     }
-    if (date < todayStr() && !req.access?.is_super_admin) {
+    if (date < todayIST()) {
       return res.status(403).json({
-        error: 'Only Super Admin can clear previous date attendance.',
+        error: lockedMessage(date),
+        code: 'ATTENDANCE_LOCKED',
+        locked: true,
       });
     }
 
@@ -383,9 +409,11 @@ router.delete(
         error: 'Access denied: you cannot delete attendance for an unallocated employee.',
       });
     }
-    if (existing.date < todayStr() && !req.access?.is_super_admin) {
+    if (existing.date < todayIST()) {
       return res.status(403).json({
-        error: 'Only Super Admin can delete previous date attendance.',
+        error: lockedMessage(existing.date),
+        code: 'ATTENDANCE_LOCKED',
+        locked: true,
       });
     }
 
