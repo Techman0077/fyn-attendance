@@ -52,7 +52,7 @@ const ROLES = [
     perms: [
       'dashboard.view',
       'employees.view', 'employees.add', 'employees.edit', 'employees.delete',
-      'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.delete', 'attendance.previous_date',
+      'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.delete',
       'holidays.view', 'holidays.manage',
       'calendar.view',
       'reports.view', 'reports.pdf', 'reports.excel',
@@ -70,7 +70,7 @@ const ROLES = [
     perms: [
       'dashboard.view',
       'employees.view', 'employees.add', 'employees.edit',
-      'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.previous_date',
+      'attendance.view', 'attendance.add', 'attendance.edit',
       'holidays.view',
       'calendar.view',
       'reports.view', 'reports.pdf', 'reports.excel',
@@ -88,7 +88,7 @@ const ROLES = [
     perms: [
       'dashboard.view',
       'employees.view',
-      'attendance.view', 'attendance.add', 'attendance.edit', 'attendance.previous_date',
+      'attendance.view', 'attendance.add', 'attendance.edit',
       'holidays.view',
       'calendar.view',
       'reports.view',

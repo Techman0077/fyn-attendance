@@ -53,11 +53,15 @@ function sanitizeCustomFields(raw) {
 }
 
 async function generateNextEmployeeCode() {
-  const rows = await col('employees').find({}, { projection: { _id: 0, code: 1 } }).toArray();
+  const [empRows, retiredRows] = await Promise.all([
+    col('employees').find({}, { projection: { _id: 0, code: 1 } }).toArray(),
+    col('retired_employee_codes').find({}, { projection: { _id: 0, code: 1 } }).toArray(),
+  ]);
+  const allCodes = [...empRows, ...retiredRows].map((r) => String(r.code || '').trim()).filter(Boolean);
   let maxNum = 0;
   let prefix = 'FYN';
-  for (const r of rows) {
-    const m = /^([A-Za-z]+)(\d+)$/.exec(String(r.code || '').trim());
+  for (const code of allCodes) {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(code);
     if (m) {
       const n = Number(m[2]);
       if (n > maxNum) {
@@ -68,7 +72,7 @@ async function generateNextEmployeeCode() {
   }
   let nextNum = maxNum + 1;
   let candidate = `${prefix}${String(nextNum).padStart(3, '0')}`;
-  const existingSet = new Set(rows.map((r) => String(r.code || '').trim().toLowerCase()));
+  const existingSet = new Set(allCodes.map((c) => c.toLowerCase()));
   while (existingSet.has(candidate.toLowerCase())) {
     nextNum += 1;
     candidate = `${prefix}${String(nextNum).padStart(3, '0')}`;

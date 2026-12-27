@@ -20,9 +20,10 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const canAdd = hasPerm(access, 'attendance.add');
   const canEdit = hasPerm(access, 'attendance.edit');
   const canDelete = hasPerm(access, 'attendance.delete');
-  const canPrevDate = hasPerm(access, 'attendance.previous_date');
-  const canManageHolidays = Boolean(access?.is_super_admin || hasPerm(access, 'holidays.manage'));
   const isSuperAdmin = Boolean(access?.is_super_admin);
+  // Previous date attendance editing is strictly restricted to Super Admin
+  const canPrevDate = isSuperAdmin;
+  const canManageHolidays = Boolean(isSuperAdmin || hasPerm(access, 'holidays.manage'));
   const userAssignedSite = access?.profile?.assigned_site || '';
 
   const [selectedDate, setSelectedDate] = useState(today());
@@ -600,7 +601,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
 
       {prevBlocked && (
         <div className="alert">
-          Your role does not have Previous Date Attendance permission. Viewing saved records only.
+          Only Super Admin can edit or mark previous date attendance. Viewing saved records only.
         </div>
       )}
 
@@ -718,7 +719,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                         {savedRec ? (
                           <div className="saved-cell">
                             <span className={`tag ${cat(savedRec.status)}`}>{statusLabel(savedRec.status)}</span>
-                            {canDelete && (
+                            {canDelete && !prevBlocked && (
                               <button
                                 type="button"
                                 className="btn-xs ghost danger"
@@ -881,7 +882,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
               {indMsg && <div className="ok-banner">{indMsg}</div>}
 
               <div className="row-end">
-                {savedIndRecord && canDelete && (
+                {savedIndRecord && canDelete && !prevBlocked && (
                   <button
                     type="button"
                     className="danger"
@@ -1267,38 +1268,44 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                   <td>{a.outTime || '-'}</td>
                   <td className="actions">
                     <div className="action-group">
-                      {canEdit && (
-                        <button
-                          type="button"
-                          className="btn-sm btn-icon"
-                          onClick={() => {
-                            setSelectedDate(a.date);
-                            setIndEmpId(a.empId);
-                            setMode('individual');
-                            setIndMsg('');
-                            setIndErr('');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                        >
-                          <EditIcon size={14} /> Edit
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className="btn-sm btn-icon danger"
-                          onClick={async () => {
-                            if (!confirm('Delete this record?')) return;
-                            try {
-                              await deleteAttendanceRecord(a);
-                              setAttendance((p) => p.filter((x) => x.id !== a.id));
-                            } catch (error) {
-                              alert(error?.message || 'Could not delete record.');
-                            }
-                          }}
-                        >
-                          <TrashIcon size={14} /> Delete
-                        </button>
+                      {a.date < t && !canPrevDate ? (
+                        <span className="muted" style={{ fontSize: 12 }}>Locked (past date)</span>
+                      ) : (
+                        <>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              className="btn-sm btn-icon"
+                              onClick={() => {
+                                setSelectedDate(a.date);
+                                setIndEmpId(a.empId);
+                                setMode('individual');
+                                setIndMsg('');
+                                setIndErr('');
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                            >
+                              <EditIcon size={14} /> Edit
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              className="btn-sm btn-icon danger"
+                              onClick={async () => {
+                                if (!confirm('Delete this record?')) return;
+                                try {
+                                  await deleteAttendanceRecord(a);
+                                  setAttendance((p) => p.filter((x) => x.id !== a.id));
+                                } catch (error) {
+                                  alert(error?.message || 'Could not delete record.');
+                                }
+                              }}
+                            >
+                              <TrashIcon size={14} /> Delete
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </td>

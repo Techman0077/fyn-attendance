@@ -1,8 +1,14 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { flushSync } from 'react-dom';
-import { BLOOD, uid, loadImage } from '../utils.js';
+import { BLOOD, uid, today, formatDateDMY, loadImage } from '../utils.js';
 import { idCardsPdf } from '../pdf.js';
-import { upsertEmployee, deleteEmployeeById, uploadImageAsset } from '../lib/api.js';
+import {
+  upsertEmployee,
+  deleteEmployeeById,
+  resignEmployeeById,
+  fetchRetiredEmployees,
+  uploadImageAsset,
+} from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
 import { IdCard } from './IdCards.jsx';
 import EmployeePhoto from './EmployeePhoto.jsx';
@@ -29,6 +35,13 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
   const [q, setQ] = useState('');
   const [viewEmpId, setViewEmpId] = useState(null);
   const [printEmp, setPrintEmp] = useState(null);
+  const [retiredList, setRetiredList] = useState([]);
+  const [showRetired, setShowRetired] = useState(false);
+  const [resignTarget, setResignTarget] = useState(null);
+  const [resignDate, setResignDate] = useState(today());
+  const [resignNote, setResignNote] = useState('');
+  const [resignErr, setResignErr] = useState('');
+  const [resignBusy, setResignBusy] = useState(false);
 
   const isSuperAdmin = Boolean(access?.is_super_admin);
   const canAdd = hasPerm(access, 'employees.add');
@@ -36,6 +49,14 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
   const canDelete = hasPerm(access, 'employees.delete');
   const canDownloadId = hasPerm(access, 'idcards.download');
   const canPrintId = hasPerm(access, 'idcards.print');
+
+  useEffect(() => {
+    let active = true;
+    fetchRetiredEmployees()
+      .then((rows) => { if (active) setRetiredList(rows); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
 
@@ -68,6 +89,13 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
     if (isSuperAdmin && f.ctc !== '' && !(Number(f.ctc) >= 0)) er.ctc = 'CTC must be a number';
     if (f.code && employees.some((e) => e.code.toLowerCase() === String(f.code).trim().toLowerCase() && e.id !== f.id)) {
       er.code = 'This Employee ID already exists';
+    }
+    if (f.code && !er.code) {
+      const codeLower = String(f.code).trim().toLowerCase();
+      const retiredHit = retiredList.find((r) => String(r.code_lower || r.code || '').trim().toLowerCase() === codeLower);
+      if (retiredHit && retiredHit.employee_id !== f.id) {
+        er.code = `Employee ID "${String(f.code).trim()}" belonged to a resigned/removed employee and cannot be reused`;
+      }
     }
     setErrs(er);
     setApiErr('');
@@ -118,12 +146,34 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
     if (!canDelete) return;
     if (!confirm(`Delete ${e.name} and all their attendance records?`)) return;
     try {
-      await deleteEmployeeById(e);
+      const res = await deleteEmployeeById(e);
       setEmployees((p) => p.filter((x) => x.id !== e.id));
       setAttendance((p) => p.filter((a) => a.empId !== e.id));
       if (viewEmpId === e.id) setViewEmpId(null);
+      if (res?.retiredCode) {
+        fetchRetiredEmployees().then(setRetiredList).catch(() => {});
+      }
     } catch (error) {
       alert(error?.message || 'Could not delete employee.');
+    }
+  };
+
+  const confirmResign = async (ev) => {
+    ev.preventDefault();
+    if (!resignTarget) return;
+    setResignBusy(true);
+    setResignErr('');
+    try {
+      await resignEmployeeById(resignTarget.id, { resignationDate: resignDate, note: resignNote });
+      setEmployees((p) => p.filter((x) => x.id !== resignTarget.id));
+      if (viewEmpId === resignTarget.id) setViewEmpId(null);
+      setResignTarget(null);
+      setResignNote('');
+      fetchRetiredEmployees().then(setRetiredList).catch(() => {});
+    } catch (error) {
+      setResignErr(error?.message || 'Could not mark employee as resigned.');
+    } finally {
+      setResignBusy(false);
     }
   };
 
@@ -180,6 +230,15 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
+          {retiredList.length > 0 && (
+            <button
+              type="button"
+              className={showRetired ? 'tab-btn active btn-sm' : 'tab-btn btn-sm'}
+              onClick={() => setShowRetired((v) => !v)}
+            >
+              Resigned / Retired IDs ({retiredList.length})
+            </button>
+          )}
           {canAdd && (
             <button
               className="primary btn-icon"
@@ -273,6 +332,21 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                           <EditIcon size={14} /> Edit
                         </button>
                       )}
+                      {(canEdit || canDelete) && (
+                        <button
+                          type="button"
+                          className="btn-sm danger"
+                          title="Mark Employee Resigned (Retires Employee ID permanently)"
+                          onClick={() => {
+                            setResignTarget(e);
+                            setResignDate(today());
+                            setResignNote('');
+                            setResignErr('');
+                          }}
+                        >
+                          Resign
+                        </button>
+                      )}
                       {canDelete && (
                         <button
                           type="button"
@@ -300,21 +374,114 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
           </table>
         </div>
 
+        {/* Resigned / Retired Employee IDs Panel */}
+        {showRetired && (
+          <div className="panel tablewrap" style={{ marginTop: 14 }}>
+            <div className="bar">
+              <div>
+                <h3 style={{ margin: 0 }}>Resigned / Retired Employee IDs ({retiredList.length})</h3>
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  These Employee ID numbers are permanently locked and cannot be reused for new or edited employees.
+                </p>
+              </div>
+              <button type="button" className="btn-sm" onClick={() => setShowRetired(false)}>Hide</button>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Retired ID</th>
+                  <th>Employee Name</th>
+                  <th>Designation</th>
+                  <th>Client Site</th>
+                  <th>Status</th>
+                  <th>Resignation / Retired Date</th>
+                  <th>Note</th>
+                </tr>
+              </thead>
+              <tbody>
+                {retiredList.map((r) => (
+                  <tr key={r.code_lower || r.code}>
+                    <td><strong>{r.code}</strong></td>
+                    <td>{r.employee_name || '-'}</td>
+                    <td>{r.designation || '-'}</td>
+                    <td>{r.site || '-'}</td>
+                    <td><span className="tag absent">{r.reason === 'deleted' ? 'Removed' : 'Resigned'}</span></td>
+                    <td>{formatDateDMY(r.resignation_date || r.retired_at)}</td>
+                    <td>{r.note || '-'}</td>
+                  </tr>
+                ))}
+                {!retiredList.length && (
+                  <tr><td colSpan="7" className="empty">No resigned or retired Employee IDs yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Resign Employee Confirmation Modal */}
+        {resignTarget && (
+          <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setResignTarget(null)}>
+            <div className="dialog" style={{ maxWidth: 480 }}>
+              <div className="modal-head">
+                <h3>Mark Employee as Resigned</h3>
+                <button type="button" className="icon-close" aria-label="Close" onClick={() => setResignTarget(null)}>
+                  <CloseIcon size={18} />
+                </button>
+              </div>
+              <form onSubmit={confirmResign}>
+                <div className="alert" style={{ marginTop: 0, marginBottom: 14 }}>
+                  <strong>{resignTarget.name} ({resignTarget.code})</strong> will be removed from the active employee list. Their attendance history is preserved, and Employee ID <strong>{resignTarget.code}</strong> will be <strong>permanently retired and cannot be reused again</strong>.
+                </div>
+                <div className="form" style={{ gridTemplateColumns: '1fr' }}>
+                  <label>
+                    Resignation Date
+                    <input
+                      type="date"
+                      required
+                      value={resignDate}
+                      onChange={(e) => setResignDate(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Reason / Note (optional)
+                    <textarea
+                      rows="2"
+                      maxLength={300}
+                      placeholder="e.g. Resigned for personal reasons"
+                      value={resignNote}
+                      onChange={(e) => setResignNote(e.target.value)}
+                    />
+                  </label>
+                </div>
+                {resignErr && <div className="alert">{resignErr}</div>}
+                <div className="row-end">
+                  <button type="button" onClick={() => setResignTarget(null)} disabled={resignBusy}>Cancel</button>
+                  <button type="submit" className="danger" disabled={resignBusy}>
+                    {resignBusy ? 'Processing...' : `Confirm Resignation (${resignTarget.code})`}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {/* Employee Details View Modal */}
         {viewedEmp && (
           <div className="modal" onClick={(ev) => ev.target === ev.currentTarget && setViewEmpId(null)}>
-            <div className="dialog dialog-lg">
+            <div className={`dialog ${isSuperAdmin ? 'dialog-lg' : ''}`}>
               <div className="modal-head">
                 <div>
                   <h3>Employee Details</h3>
-                  <p className="muted" style={{ margin: 0 }}>Complete profile &amp; corporate ID card preview</p>
+                  <p className="muted" style={{ margin: 0 }}>
+                    {isSuperAdmin ? 'Complete profile & corporate ID card preview' : 'Complete employee profile'}
+                  </p>
                 </div>
                 <button type="button" className="icon-close" aria-label="Close" onClick={() => setViewEmpId(null)}>
                   <CloseIcon size={18} />
                 </button>
               </div>
 
-              <div className="emp-view-grid">
+              <div className="emp-view-grid" style={!isSuperAdmin ? { gridTemplateColumns: '1fr' } : undefined}>
                 <div className="emp-profile-col">
                   <div className="emp-profile-hero">
                     <EmployeePhoto
@@ -354,14 +521,16 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                   </div>
                 </div>
 
-                <div className="emp-card-col">
-                  <div className="card-preview-box">
-                    <div className="card-preview-label">ID Card Preview (86mm × 110mm)</div>
-                    <div className="card-scale-wrap">
-                      <IdCard e={viewedEmp} co={company} />
+                {isSuperAdmin && (
+                  <div className="emp-card-col">
+                    <div className="card-preview-box">
+                      <div className="card-preview-label">ID Card Preview (86mm × 110mm)</div>
+                      <div className="card-scale-wrap">
+                        <IdCard e={viewedEmp} co={company} />
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
               </div>
 
               <div className="row-end">
@@ -385,12 +554,12 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                     <EditIcon /> Edit
                   </button>
                 )}
-                {canPrintId && (
+                {isSuperAdmin && canPrintId && (
                   <button type="button" className="btn-icon" onClick={() => handlePrintIdCard(viewedEmp)}>
                     <PrintIcon /> Print ID Card
                   </button>
                 )}
-                {canDownloadId && (
+                {isSuperAdmin && canDownloadId && (
                   <button type="button" className="primary btn-icon" onClick={() => handleDownloadIdCard(viewedEmp)}>
                     <DownloadIcon /> Download ID Card
                   </button>

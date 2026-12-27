@@ -94,10 +94,10 @@ router.post(
     if (!entries.length) return res.status(400).json({ error: 'No attendance entries supplied.' });
 
     const today = todayStr();
-    const isSuper = req.access.is_super_admin;
+    const isSuper = Boolean(req.access.is_super_admin);
     const canAdd = isSuper || req.permSet.has('attendance.add');
     const canEdit = isSuper || req.permSet.has('attendance.edit');
-    const canPrev = isSuper || req.permSet.has('attendance.previous_date');
+    const canPrev = isSuper;
 
     const attCol = col('attendance');
     const existingMap = new Map();
@@ -121,7 +121,7 @@ router.post(
         });
       }
       if (item.date < today && !canPrev) {
-        return res.status(403).json({ error: 'Permission denied: Previous Date Attendance access required.' });
+        return res.status(403).json({ error: 'Only Super Admin can edit or mark previous date attendance.' });
       }
       const existing = await attCol.findOne(
         { emp_id: item.empId, date: item.date },
@@ -217,14 +217,14 @@ router.post(
     }
 
     const today = todayStr();
-    const isSuper = req.access.is_super_admin;
+    const isSuper = Boolean(req.access.is_super_admin);
     const canAdd = isSuper || req.permSet.has('attendance.add');
     const canEdit = isSuper || req.permSet.has('attendance.edit');
-    const canPrev = isSuper || req.permSet.has('attendance.previous_date');
+    const canPrev = isSuper;
 
     if (dates.some((d) => d < today) && !canPrev) {
       return res.status(403).json({
-        error: 'Permission denied: Previous Date Attendance access required to mark past dates.',
+        error: 'Only Super Admin can mark Sick Leave for previous dates.',
       });
     }
 
@@ -350,6 +350,11 @@ router.delete(
         error: 'Access denied: you cannot delete attendance for an unallocated employee.',
       });
     }
+    if (date < todayStr() && !req.access?.is_super_admin) {
+      return res.status(403).json({
+        error: 'Only Super Admin can clear previous date attendance.',
+      });
+    }
 
     await col('attendance').deleteOne({ emp_id: empId, date });
     await logActivity({
@@ -376,6 +381,11 @@ router.delete(
     if (!isEmployeeAccessible(req, existing.emp_id)) {
       return res.status(403).json({
         error: 'Access denied: you cannot delete attendance for an unallocated employee.',
+      });
+    }
+    if (existing.date < todayStr() && !req.access?.is_super_admin) {
+      return res.status(403).json({
+        error: 'Only Super Admin can delete previous date attendance.',
       });
     }
 

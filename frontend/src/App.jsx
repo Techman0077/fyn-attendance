@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   getAuthToken,
   setAuthToken,
+  checkBackendHealth,
   fetchPublicBootstrap,
   fetchMyAccess,
   fetchAppSettingsAndThemes,
@@ -13,6 +14,7 @@ import {
   resolveAssetUrl,
   signOutUser,
 } from './lib/api.js';
+import { HEALTH_RETRY_DELAYS_MS } from './lib/apiConfig.js';
 import { hasPerm } from './lib/permissions.js';
 import {
   DEFAULT_BRANDING,
@@ -82,6 +84,41 @@ export default function App() {
   const [page, setPage] = useState(readHashRoute);
   const [open, setOpen] = useState(false);
   const [showPwModal, setShowPwModal] = useState(false);
+  const [connStatus, setConnStatus] = useState('ok'); // 'ok' | 'waking' | 'offline'
+  const wakeActiveRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const runHealthWakeUp = useCallback(async () => {
+    if (wakeActiveRef.current) return;
+    wakeActiveRef.current = true;
+    setConnStatus('waking');
+    try {
+      for (let i = 0; i < HEALTH_RETRY_DELAYS_MS.length; i++) {
+        if (!mountedRef.current) return;
+        const health = await checkBackendHealth();
+        if (!mountedRef.current) return;
+        if (health.ok) {
+          setConnStatus('ok');
+          const fresh = await fetchPublicBootstrap();
+          if (mountedRef.current && fresh.ok) {
+            setPublicBootstrap(fresh);
+          }
+          return;
+        }
+        if (i < HEALTH_RETRY_DELAYS_MS.length - 1) {
+          await new Promise((r) => setTimeout(r, HEALTH_RETRY_DELAYS_MS[i]));
+        }
+      }
+      if (mountedRef.current) setConnStatus('offline');
+    } finally {
+      wakeActiveRef.current = false;
+    }
+  }, []);
 
   const loadAuthenticatedWorkspace = useCallback(async (knownAccess = null) => {
     try {
@@ -139,15 +176,21 @@ export default function App() {
       const token = getAuthToken();
       if (token) {
         await loadAuthenticatedWorkspace();
+        if (active) setConnStatus('ok');
       } else {
         applyThemeAndSettings(pub.branding, pub.colors, pub.active_theme);
+        if (!pub.ok && pub.isNetworkError) {
+          runHealthWakeUp();
+        } else {
+          setConnStatus('ok');
+        }
       }
       if (active) setBooting(false);
     }
 
     init();
     return () => { active = false; };
-  }, [loadAuthenticatedWorkspace]);
+  }, [loadAuthenticatedWorkspace, runHealthWakeUp]);
 
   const activeTheme = useMemo(() => {
     if (previewTheme) return previewTheme;
@@ -277,8 +320,10 @@ export default function App() {
           branding={publicBootstrap.branding}
           loginConfig={publicBootstrap.login_config}
           activeTheme={publicBootstrap.active_theme}
-          backendWarning={publicBootstrap.ok === false ? 'Backend server is waking up or unreachable. Sign in again in a few seconds if it takes a moment.' : ''}
+          connStatus={connStatus}
+          onRetryConnection={runHealthWakeUp}
           onLoginSuccess={async (loginAccess) => {
+            setConnStatus('ok');
             await loadAuthenticatedWorkspace(loginAccess);
           }}
         />
@@ -409,9 +454,11 @@ export default function App() {
             )}
           </span>
           <div className="top-actions">
-            <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
-              <KeyIcon size={14} /> Password
-            </button>
+            {access.is_super_admin && (
+              <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
+                <KeyIcon size={14} /> Password
+              </button>
+            )}
             <button type="button" className="btn-sm" onClick={handleLogout}>Log out</button>
           </div>
         </header>
@@ -425,7 +472,7 @@ export default function App() {
         )}
       </div>
 
-      {showPwModal && (
+      {showPwModal && access.is_super_admin && (
         <ChangePasswordModal
           username={access.profile.username}
           onClose={() => setShowPwModal(false)}

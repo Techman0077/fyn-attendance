@@ -226,6 +226,11 @@ router.post(
   '/change-password',
   requireAuth,
   asyncHandler(async (req, res) => {
+    if (!req.access?.is_super_admin) {
+      return res.status(403).json({
+        error: 'Access denied: only Super Admin can change passwords here.',
+      });
+    }
     const currentPassword = String(req.body?.currentPassword || '');
     const newPassword = String(req.body?.newPassword || '');
     if (!currentPassword || newPassword.length < 6) {

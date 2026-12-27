@@ -1,4 +1,11 @@
 import {
+  API_BASE_URL,
+  API_ENDPOINTS,
+  API_TIMEOUT_MS,
+  AUTH_TIMEOUT_MS,
+  HEALTH_TIMEOUT_MS,
+} from './apiConfig.js';
+import {
   DEFAULT_BRANDING,
   DEFAULT_COLORS,
   DEFAULT_LOGIN_CONFIG,
@@ -7,22 +14,7 @@ import {
 } from './themes.js';
 
 const TOKEN_KEY = 'ams_jwt_token';
-const PROD_BACKEND_FALLBACK = 'https://fynsea-attendance.onrender.com';
-
-function detectApiBase() {
-  const fromEnv = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-  if (fromEnv) return fromEnv;
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname || '';
-    // Ensure Vercel production never accidentally sends /api requests to itself
-    if (host.endsWith('.vercel.app')) return PROD_BACKEND_FALLBACK;
-  }
-  return '';
-}
-
-export const API_BASE = detectApiBase();
-const DEFAULT_TIMEOUT_MS = 25000;
-const AUTH_TIMEOUT_MS = 45000;
+export const API_BASE = API_BASE_URL;
 
 export function getAuthToken() {
   try {
@@ -87,21 +79,19 @@ function isRetryableStatus(status) {
 
 function friendlyNetworkError(error, timedOut) {
   if (timedOut) {
-    return 'The server took too long to respond (it may be waking up). Please wait a few seconds and try again.';
+    return 'Server did not respond in time (it may still be waking up). Please click Retry in a few seconds.';
   }
   const msg = String(error?.message || '');
   if (
     error?.name === 'TypeError' ||
     /failed to fetch|networkerror|load failed|fetch failed/i.test(msg)
   ) {
-    return API_BASE
-      ? `Unable to reach backend server (${API_BASE}). It may be starting up or temporarily unavailable — please try again in a few seconds.`
-      : 'Unable to reach the backend server. Please verify the server is running and try again.';
+    return 'Backend server is currently unavailable. Please check your internet connection and try again shortly.';
   }
   return msg || 'Network request failed. Please try again.';
 }
 
-async function fetchWithTimeout(url, options = {}, { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1 } = {}) {
+async function fetchWithTimeout(url, options = {}, { timeoutMs = API_TIMEOUT_MS, retries = 1 } = {}) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
@@ -111,7 +101,7 @@ async function fetchWithTimeout(url, options = {}, { timeoutMs = DEFAULT_TIMEOUT
       const res = await fetch(url, { ...options, signal: controller.signal });
       clearTimeout(timer);
       if (isRetryableStatus(res.status) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         continue;
       }
       return res;
@@ -120,7 +110,7 @@ async function fetchWithTimeout(url, options = {}, { timeoutMs = DEFAULT_TIMEOUT
       timedOut = err?.name === 'AbortError';
       lastErr = err;
       if (attempt < retries && !timedOut) {
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         continue;
       }
       const wrapped = new Error(friendlyNetworkError(err, timedOut));
@@ -142,15 +132,15 @@ async function apiRequest(path, options = {}, meta = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
+  // App authenticates via Bearer JWT headers (no cookies required)
   const res = await fetchWithTimeout(
     `${API_BASE}${path}`,
     {
-      credentials: 'include',
       ...options,
       headers,
     },
     {
-      timeoutMs: meta.timeoutMs || DEFAULT_TIMEOUT_MS,
+      timeoutMs: meta.timeoutMs || API_TIMEOUT_MS,
       retries: meta.retries !== undefined ? meta.retries : (options.method && options.method !== 'GET' ? 0 : 1),
     }
   );
@@ -168,14 +158,15 @@ async function apiRequest(path, options = {}, meta = {}) {
 export async function checkBackendHealth() {
   try {
     const res = await fetchWithTimeout(
-      `${API_BASE}/api/health`,
-      { method: 'GET' },
-      { timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+      `${API_BASE}${API_ENDPOINTS.health}`,
+      { method: 'GET', cache: 'no-store' },
+      { timeoutMs: HEALTH_TIMEOUT_MS, retries: 0 }
     );
     const data = await res.json().catch(() => ({}));
-    return { ok: res.ok && Boolean(data.ok), status: res.status, ...data };
+    const healthy = res.ok && Boolean(data.success || data.ok);
+    return { ok: healthy, status: res.status, ...data };
   } catch (err) {
-    return { ok: false, error: err?.message || 'Backend unavailable' };
+    return { ok: false, isNetworkError: Boolean(err?.isNetworkError), error: err?.message || 'Backend unavailable' };
   }
 }
 
@@ -185,12 +176,13 @@ export async function checkBackendHealth() {
 export async function fetchPublicBootstrap() {
   try {
     const data = await apiRequest(
-      '/api/auth/bootstrap',
+      API_ENDPOINTS.bootstrap,
       {},
       { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
     );
     return {
       ok: true,
+      isNetworkError: false,
       branding: resolveBrandingUrls(data.branding),
       colors: { ...DEFAULT_COLORS, ...(data.colors || {}) },
       login_config: resolveLoginConfigUrls(data.login_config),
@@ -200,6 +192,7 @@ export async function fetchPublicBootstrap() {
   } catch (err) {
     return {
       ok: false,
+      isNetworkError: Boolean(err?.isNetworkError),
       error: err?.message || '',
       branding: DEFAULT_BRANDING,
       colors: DEFAULT_COLORS,
@@ -216,7 +209,7 @@ export async function signInWithUsername(username, password) {
     throw new Error('Username and password are required.');
   }
   const data = await apiRequest(
-    '/api/auth/login',
+    API_ENDPOINTS.login,
     {
       method: 'POST',
       body: JSON.stringify({ username: cleanUsername, password }),
@@ -362,6 +355,18 @@ export async function upsertEmployee(emp, isEdit) {
 
 export async function deleteEmployeeById(emp) {
   return apiRequest(`/api/employees/${emp.id}`, { method: 'DELETE' });
+}
+
+export async function resignEmployeeById(empId, { resignationDate = '', note = '' } = {}) {
+  return apiRequest(`/api/employees/${encodeURIComponent(empId)}/resign`, {
+    method: 'POST',
+    body: JSON.stringify({ resignationDate, note }),
+  });
+}
+
+export async function fetchRetiredEmployees() {
+  const data = await apiRequest('/api/employees/retired');
+  return data.retired || [];
 }
 
 export async function fetchAttendance() {

@@ -8,7 +8,8 @@ export default function Login({
   branding = DEFAULT_BRANDING,
   loginConfig = DEFAULT_LOGIN_CONFIG,
   activeTheme = null,
-  backendWarning = '',
+  connStatus = 'ok',
+  onRetryConnection,
   previewMode = false,
 }) {
   const [u, setU] = useState('');
@@ -47,8 +48,8 @@ export default function Login({
     setErr('');
     setWakingMsg('');
     const slowTimer = setTimeout(() => {
-      setWakingMsg('Connecting to backend server (may take a few seconds if waking from sleep)...');
-    }, 4000);
+      setWakingMsg('Waking up server, please wait...');
+    }, 3500);
     try {
       const access = await signInWithUsername(u, p);
       clearTimeout(slowTimer);
@@ -133,7 +134,21 @@ export default function Login({
             </div>
           </label>
 
-          {backendWarning && !err && <div className="info-banner" style={{ margin: 0 }}>{backendWarning}</div>}
+          {connStatus === 'waking' && !err && !wakingMsg && (
+            <div className="info-banner" style={{ margin: 0 }}>
+              Waking up server, please wait...
+            </div>
+          )}
+          {connStatus === 'offline' && !err && !wakingMsg && (
+            <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <span>Backend server is currently unavailable. Please try again.</span>
+              {onRetryConnection && (
+                <button type="button" className="btn-sm" onClick={onRetryConnection}>
+                  Retry Connection
+                </button>
+              )}
+            </div>
+          )}
           {wakingMsg && <div className="info-banner" style={{ margin: 0 }}>{wakingMsg}</div>}
           {err && <div className="alert" style={{ margin: 0 }}>{err}</div>}
 
