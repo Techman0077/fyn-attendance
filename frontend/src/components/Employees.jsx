@@ -7,6 +7,7 @@ import {
   deleteEmployeeById,
   resignEmployeeById,
   fetchRetiredEmployees,
+  fetchAdminsList,
   uploadImageAsset,
 } from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
@@ -14,7 +15,7 @@ import { IdCard } from './IdCards.jsx';
 import EmployeePhoto from './EmployeePhoto.jsx';
 import { EyeIcon, EditIcon, TrashIcon, DownloadIcon, PrintIcon, UserPlusIcon, CloseIcon } from './Icons.jsx';
 
-const blank = { code: '', name: '', photo: '', designation: '', ctc: '', site: '', contact: '', emergency: '', blood: '', address: '' };
+const blank = { code: '', name: '', photo: '', designation: '', ctc: '', site: '', contact: '', emergency: '', blood: '', address: '', owner_admin_id: '' };
 const REQ = {
   code: 'Employee ID',
   name: 'Employee Name',
@@ -36,6 +37,7 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
   const [viewEmpId, setViewEmpId] = useState(null);
   const [printEmp, setPrintEmp] = useState(null);
   const [retiredList, setRetiredList] = useState([]);
+  const [adminOptions, setAdminOptions] = useState([]);
   const [showRetired, setShowRetired] = useState(false);
   const [resignTarget, setResignTarget] = useState(null);
   const [resignDate, setResignDate] = useState(today());
@@ -55,8 +57,13 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
     fetchRetiredEmployees()
       .then((rows) => { if (active) setRetiredList(rows); })
       .catch(() => {});
+    if (isSuperAdmin) {
+      fetchAdminsList()
+        .then((rows) => { if (active) setAdminOptions(rows); })
+        .catch(() => {});
+    }
     return () => { active = false; };
-  }, []);
+  }, [isSuperAdmin]);
 
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
 
@@ -586,6 +593,19 @@ export default function Employees({ employees, setEmployees, setAttendance, comp
                 {fld('designation')}
                 {isSuperAdmin && fld('ctc', 'number', { min: 0 })}
                 {fld('site')}
+                {isSuperAdmin && adminOptions.length > 0 && (
+                  <label>
+                    Assigned Admin (optional)
+                    <select value={f.owner_admin_id || ''} onChange={(e) => set('owner_admin_id', e.target.value)}>
+                      <option value="">Auto-assign by Client Site</option>
+                      {adminOptions.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.full_name} ({a.username}){a.assigned_site ? ` • ${a.assigned_site}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {fld('contact', 'tel')}
                 {fld('emergency', 'tel')}
                 <label>

@@ -8,6 +8,41 @@ import { isImageDataUrl, isTemporaryBlobUrl, storeImageFromDataUrl } from '../ut
 
 const router = Router();
 
+async function resolveOwnerAdminId({ explicitAdminId, site, actorIsAdmin, actorId }) {
+  if (actorIsAdmin) return actorId;
+  const adminRole = await col('roles').findOne({ slug: 'admin' }, { projection: { _id: 0, id: 1 } });
+  if (!adminRole) return '';
+
+  const adminUserRoles = await col('user_roles')
+    .find({ role_id: adminRole.id }, { projection: { _id: 0, user_id: 1 } })
+    .toArray();
+  const adminIds = adminUserRoles.map((r) => r.user_id);
+  if (!adminIds.length) return '';
+
+  if (explicitAdminId && adminIds.includes(explicitAdminId)) {
+    const valid = await col('users').findOne(
+      { id: explicitAdminId, status: 'active', is_super_admin: { $nin: [1, true] } },
+      { projection: { _id: 0, id: 1 } }
+    );
+    if (valid) return valid.id;
+  }
+
+  const cleanSite = String(site || '').trim();
+  if (cleanSite) {
+    const bySite = await col('users').findOne(
+      {
+        id: { $in: adminIds },
+        status: 'active',
+        is_super_admin: { $nin: [1, true] },
+        assigned_site: { $regex: `^${escapeRegex(cleanSite)}$`, $options: 'i' },
+      },
+      { projection: { _id: 0, id: 1 } }
+    );
+    if (bySite) return bySite.id;
+  }
+  return '';
+}
+
 // Hide CTC completely from non-Super-Admin users at the backend level
 const mapEmp = (r, includeCtc = false) => {
   const emp = {
@@ -23,6 +58,7 @@ const mapEmp = (r, includeCtc = false) => {
     emergency: r.emergency || '',
     blood: r.blood || '',
     address: r.address || '',
+    owner_admin_id: r.owner_admin_id || '',
     custom_details: r.custom_details && typeof r.custom_details === 'object' ? r.custom_details : {},
     source: r.source || '',
   };
@@ -184,6 +220,12 @@ router.post(
     }
 
     const now = nowSqlDateTime();
+    const ownerAdminId = await resolveOwnerAdminId({
+      explicitAdminId: String(b.owner_admin_id || '').trim(),
+      site: String(b.site || ''),
+      actorIsAdmin: Boolean(req.access?.is_admin),
+      actorId: req.user.id,
+    });
     const doc = {
       id,
       code,
@@ -198,20 +240,22 @@ router.post(
       emergency: String(b.emergency || ''),
       blood: String(b.blood || ''),
       address: String(b.address || ''),
+      owner_admin_id: ownerAdminId,
       created_by: req.user.id,
       created_at: now,
       updated_at: now,
     };
     await col('employees').insertOne(doc);
 
-    // If a non-Super-Admin with employees.add creates an employee, allocate it to them so they can view it
-    if (!isSa) {
+    // Automatically assign new employee to the owner Admin (or creator if non-SA)
+    const allocTargetUserId = ownerAdminId || (!isSa ? req.user.id : '');
+    if (allocTargetUserId) {
       await col('user_employee_allocations').updateOne(
-        { user_id: req.user.id, employee_id: id },
+        { user_id: allocTargetUserId, employee_id: id },
         {
           $setOnInsert: {
             id: uid(),
-            user_id: req.user.id,
+            user_id: allocTargetUserId,
             employee_id: id,
             allocated_by: req.user.id,
             created_at: now,
@@ -314,9 +358,28 @@ router.put(
     // Preserve existing CTC when a non-Super-Admin edits an employee
     if (isSa) {
       updateFields.ctc = Number(b.ctc || 0);
+      if (b.owner_admin_id !== undefined) {
+        updateFields.owner_admin_id = String(b.owner_admin_id || '').trim();
+      }
     }
 
     await col('employees').updateOne({ id }, { $set: updateFields });
+
+    if (isSa && updateFields.owner_admin_id) {
+      await col('user_employee_allocations').updateOne(
+        { user_id: updateFields.owner_admin_id, employee_id: id },
+        {
+          $setOnInsert: {
+            id: uid(),
+            user_id: updateFields.owner_admin_id,
+            employee_id: id,
+            allocated_by: req.user.id,
+            created_at: nowSqlDateTime(),
+          },
+        },
+        { upsert: true }
+      );
+    }
 
     const saved = await col('employees').findOne(
       { id },

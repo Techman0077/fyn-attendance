@@ -9,12 +9,16 @@ export default function AdminDashboard({
   activeTheme,
   onNavigateTab,
 }) {
-  const activeUsers = users.filter((u) => u.status === 'active').length;
+  const isSuperAdminRole = (u) => Boolean(u.is_super_admin || u.hierarchy_level === 'super_admin');
+  const isAdminRole = (u) => Boolean(!isSuperAdminRole(u) && (u.is_admin || u.hierarchy_level === 'admin' || u.user_roles?.[0]?.roles?.slug === 'admin'));
+  const totalAdmins = users.filter(isAdminRole).length;
+  const totalUsers = users.filter((u) => !isSuperAdminRole(u) && !isAdminRole(u)).length;
+  const activeUsers = users.filter((u) => u.status === 'active' && !isSuperAdminRole(u)).length;
 
   const cards = [
-    ['Total Users', users.length, '#1d4ed8'],
-    ['Active Users', activeUsers, '#16a34a'],
-    ['Roles Configured', roles.length, '#7c3aed'],
+    ['Total Admins', totalAdmins, '#7c3aed'],
+    ['Total Users', totalUsers, '#1d4ed8'],
+    ['Active Accounts', activeUsers, '#16a34a'],
     ['Total Employees', employees.length, '#0284c7'],
     ['Attendance Records', attendance.length, '#0f766e'],
     ['Audit Log Events', logs.length, '#d97706'],
@@ -36,7 +40,7 @@ export default function AdminDashboard({
         <div>
           <h3 style={{ margin: 0 }}>Super Admin Control Center</h3>
           <p className="muted" style={{ margin: '4px 0 0' }}>
-            Active Theme: <strong>{activeTheme?.name || 'Professional Corporate'}</strong> • Security: <strong>Supabase Auth + RLS Enforced</strong>
+            Active Theme: <strong>{activeTheme?.name || 'Professional Corporate'}</strong> • Security: <strong>MongoDB + JWT + 3-Level RBAC Hierarchy</strong>
           </p>
         </div>
         <span className="tag present">Super Admin Access Active</span>

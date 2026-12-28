@@ -333,6 +333,28 @@ router.post(
     const id = shortId();
     const now = nowSqlDateTime();
 
+    // Auto-assign QR self-registered employee to the matching site's Admin if one exists
+    let ownerAdminId = '';
+    if (site) {
+      const adminRole = await col('roles').findOne({ slug: 'admin' }, { projection: { _id: 0, id: 1 } });
+      if (adminRole) {
+        const adminUr = await col('user_roles').find({ role_id: adminRole.id }, { projection: { _id: 0, user_id: 1 } }).toArray();
+        const adminIds = adminUr.map((r) => r.user_id);
+        if (adminIds.length) {
+          const matchedAdmin = await col('users').findOne(
+            {
+              id: { $in: adminIds },
+              status: 'active',
+              is_super_admin: { $nin: [1, true] },
+              assigned_site: { $regex: `^${escapeRegex(site)}$`, $options: 'i' },
+            },
+            { projection: { _id: 0, id: 1 } }
+          );
+          if (matchedAdmin) ownerAdminId = matchedAdmin.id;
+        }
+      }
+    }
+
     const doc = {
       id,
       code,
@@ -347,6 +369,7 @@ router.post(
       emergency,
       blood,
       address,
+      owner_admin_id: ownerAdminId,
       custom_details,
       source: 'qr_self_registration',
       created_by: null,
@@ -355,6 +378,22 @@ router.post(
     };
 
     await col('employees').insertOne(doc);
+
+    if (ownerAdminId) {
+      await col('user_employee_allocations').updateOne(
+        { user_id: ownerAdminId, employee_id: id },
+        {
+          $setOnInsert: {
+            id: uid(),
+            user_id: ownerAdminId,
+            employee_id: id,
+            allocated_by: null,
+            created_at: now,
+          },
+        },
+        { upsert: true }
+      );
+    }
 
     await logActivity({
       userId: null,

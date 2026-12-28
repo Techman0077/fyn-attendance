@@ -45,7 +45,8 @@ export const DEFAULT_MENU_CONFIG = [
   { key: 'reports', label: 'Reports', icon: 'reports', order: 5, enabled: true, perm: 'reports.view', roles: ['super_admin', 'admin', 'hr_manager', 'attendance_manager', 'report_viewer'] },
   { key: 'company', label: 'Company details', icon: 'company', order: 6, enabled: true, perm: 'company.view', roles: ['super_admin', 'admin', 'hr_manager'] },
   { key: 'idcards', label: 'ID cards', icon: 'idcards', order: 7, enabled: true, perm: 'idcards.view', roles: ['super_admin', 'admin', 'hr_manager'] },
-  { key: 'superadmin', label: 'Super Admin Panel', icon: 'shield', order: 8, enabled: true, perm: 'superadmin.access', roles: ['super_admin'] },
+  { key: 'users', label: 'User Management', icon: 'employees', order: 8, enabled: true, perm: 'users.view', roles: ['admin'] },
+  { key: 'superadmin', label: 'Super Admin Panel', icon: 'shield', order: 9, enabled: true, perm: 'superadmin.access', roles: ['super_admin'] },
 ];
 
 export const DEFAULT_SYSTEM_CONFIG = {

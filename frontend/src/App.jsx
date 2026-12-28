@@ -33,6 +33,7 @@ import Reports from './components/Reports.jsx';
 import Company from './components/Company.jsx';
 import IdCards from './components/IdCards.jsx';
 import SuperAdminPanel from './components/SuperAdminPanel.jsx';
+import AdminUsersPage from './components/AdminUsersPage.jsx';
 import ChangePasswordModal from './components/ChangePasswordModal.jsx';
 import PublicQrView from './components/PublicQrView.jsx';
 import { KeyIcon, MenuIcon, CloseIcon, HamburgerIcon } from './components/Icons.jsx';
@@ -212,21 +213,38 @@ export default function App() {
   const visibleMenu = useMemo(() => {
     if (!access) return [];
     const roleSlug = access.role?.slug || '';
+    const isAdminUser = Boolean(!access.is_super_admin && (access.is_admin || roleSlug === 'admin'));
     const menuSrc = Array.isArray(settings.menu_config) && settings.menu_config.length
       ? settings.menu_config
       : DEFAULT_MENU_CONFIG;
 
-    return [...menuSrc]
-      .sort((a, b) => (a.order || 0) - (b.order || 0))
-      .filter((item) => {
-        if (!item.enabled && item.key !== 'superadmin') return false;
-        if (!hasPerm(access, item.perm)) return false;
-        if (access.is_super_admin) return true;
-        if (Array.isArray(item.roles) && item.roles.length > 0 && roleSlug) {
-          return item.roles.includes(roleSlug);
-        }
-        return true;
+    const list = [...menuSrc].sort((a, b) => (a.order || 0) - (b.order || 0));
+
+    // Ensure Admin always sees dedicated User Management menu (even with legacy saved menu_config)
+    if (isAdminUser && !list.some((m) => m.key === 'users')) {
+      list.push({
+        key: 'users',
+        label: 'User Management',
+        icon: 'employees',
+        order: 8,
+        enabled: true,
+        perm: 'users.view',
+        roles: ['admin'],
       });
+    }
+
+    return list.filter((item) => {
+      // STRICT VISIBILITY: Super Admin Panel is NEVER visible to Admin or normal Users
+      if (item.key === 'superadmin') return Boolean(access.is_super_admin);
+      if (item.key === 'users') return isAdminUser && hasPerm(access, 'users.view');
+      if (!item.enabled) return false;
+      if (!hasPerm(access, item.perm)) return false;
+      if (access.is_super_admin) return true;
+      if (Array.isArray(item.roles) && item.roles.length > 0 && roleSlug) {
+        return item.roles.includes(roleSlug);
+      }
+      return true;
+    });
   }, [access, settings.menu_config]);
 
   useEffect(() => {
@@ -333,7 +351,8 @@ export default function App() {
 
   const renderPage = () => {
     if (page === 'superadmin') {
-      if (!access.is_super_admin && !hasPerm(access, 'superadmin.access')) {
+      // STRICT: Block direct URL access to Super Admin Panel for Admin & Users
+      if (!access.is_super_admin) {
         return (
           <div className="panel">
             <div className="alert">Unauthorized: Only Super Admin can access this route.</div>
@@ -368,7 +387,22 @@ export default function App() {
     const commonProps = { employees, attendance, holidays, company, access };
     switch (page) {
       case 'dashboard':
-        return <Dashboard {...commonProps} welcomeText={settings.branding?.welcomeText} onNavigate={navigate} />;
+        return (
+          <Dashboard
+            {...commonProps}
+            welcomeText={settings.branding?.welcomeText}
+            onNavigate={navigate}
+            onOpenChangePassword={() => setShowPwModal(true)}
+          />
+        );
+      case 'users':
+        return (
+          <AdminUsersPage
+            access={access}
+            employees={employees}
+            onRefreshApp={() => loadAuthenticatedWorkspace(access)}
+          />
+        );
       case 'employees':
         return <Employees {...commonProps} setEmployees={setEmployees} setAttendance={setAttendance} />;
       case 'attendance':
@@ -472,7 +506,7 @@ export default function App() {
         )}
       </div>
 
-      {showPwModal && access.is_super_admin && (
+      {showPwModal && (
         <ChangePasswordModal
           username={access.profile.username}
           onClose={() => setShowPwModal(false)}

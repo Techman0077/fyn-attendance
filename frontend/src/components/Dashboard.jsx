@@ -1,8 +1,10 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { cat, today, ymd, formatDateDMY, isSundayDate, findHolidayForEmpDate } from '../utils.js';
+import { fetchUsersSummary } from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
 import EmployeePhoto from './EmployeePhoto.jsx';
+import { KeyIcon } from './Icons.jsx';
 
 const COL = {
   Present: '#16a34a',
@@ -22,13 +24,25 @@ function getStatusBadgeClass(statusKey) {
   return 'pending';
 }
 
-export default function Dashboard({ employees, attendance, holidays = [], company, access, welcomeText, onNavigate }) {
+export default function Dashboard({ employees, attendance, holidays = [], company, access, welcomeText, onNavigate, onOpenChangePassword }) {
   const t = today();
   const [selectedDate, setSelectedDate] = useState(t);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'present' | 'absent' | 'leave' | 'holiday' | 'sunday'
   const [q, setQ] = useState('');
+  const [summary, setSummary] = useState(null);
 
+  const isSuperAdmin = Boolean(access?.is_super_admin);
+  const isAdmin = Boolean(!isSuperAdmin && (access?.is_admin || access?.role?.slug === 'admin'));
+  const isNormalUser = !isSuperAdmin && !isAdmin;
   const canMarkAttendance = hasPerm(access, 'attendance.add') || hasPerm(access, 'attendance.edit');
+
+  useEffect(() => {
+    let active = true;
+    fetchUsersSummary()
+      .then((res) => { if (active) setSummary(res); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const dateRecordMap = useMemo(() => {
     const map = new Map();
@@ -199,6 +213,60 @@ export default function Dashboard({ employees, attendance, holidays = [], compan
       </div>
 
       {welcomeText && <p className="muted" style={{ margin: '6px 0 0' }}>{welcomeText}</p>}
+
+      {/* 3-Level Role Hierarchy Overview */}
+      {isSuperAdmin && summary && (
+        <div className="panel" style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div><span className="muted" style={{ fontSize: 12 }}>Total Admins</span><div><strong style={{ fontSize: 20, color: '#7c3aed' }}>{summary.total_admins ?? 0}</strong></div></div>
+            <div><span className="muted" style={{ fontSize: 12 }}>Total Users</span><div><strong style={{ fontSize: 20, color: '#1d4ed8' }}>{summary.total_users ?? 0}</strong></div></div>
+            <div><span className="muted" style={{ fontSize: 12 }}>Total Employees</span><div><strong style={{ fontSize: 20, color: '#0284c7' }}>{summary.total_employees ?? counts.total}</strong></div></div>
+          </div>
+          {onNavigate && (
+            <button type="button" className="btn-sm primary" onClick={() => onNavigate('superadmin')}>
+              Open Super Admin Panel
+            </button>
+          )}
+        </div>
+      )}
+
+      {isAdmin && (
+        <div className="panel" style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div><span className="muted" style={{ fontSize: 12 }}>Assigned Employees</span><div><strong style={{ fontSize: 20, color: '#0284c7' }}>{summary?.total_assigned_employees ?? counts.total}</strong></div></div>
+            <div><span className="muted" style={{ fontSize: 12 }}>Assigned Users</span><div><strong style={{ fontSize: 20, color: '#1d4ed8' }}>{summary?.total_assigned_users ?? access?.profile?.assigned_users_count ?? 0}</strong></div></div>
+          </div>
+          {onNavigate && hasPerm(access, 'users.view') && (
+            <button type="button" className="btn-sm primary" onClick={() => onNavigate('users')}>
+              Manage My Users
+            </button>
+          )}
+        </div>
+      )}
+
+      {isNormalUser && (
+        <div className="panel" style={{ marginTop: 14 }}>
+          <div className="bar">
+            <div>
+              <h3 style={{ margin: 0 }}>My Profile</h3>
+              <p className="muted" style={{ margin: '2px 0 0' }}>Your account details &amp; password management</p>
+            </div>
+            {onOpenChangePassword && (
+              <button type="button" className="btn-sm btn-icon" onClick={onOpenChangePassword}>
+                <KeyIcon size={14} /> Change My Password
+              </button>
+            )}
+          </div>
+          <div className="detail-grid" style={{ marginTop: 10 }}>
+            <div className="detail-item"><span>Full Name</span><strong>{access?.profile?.full_name || '-'}</strong></div>
+            <div className="detail-item"><span>Username</span><strong>{access?.profile?.username || '-'}</strong></div>
+            <div className="detail-item"><span>Employee ID</span><strong>{access?.profile?.employee_code || '-'}</strong></div>
+            <div className="detail-item"><span>Role</span><strong>{access?.role?.name || 'User'}</strong></div>
+            <div className="detail-item"><span>Assigned Admin</span><strong>{access?.profile?.owner_admin_name || '-'}</strong></div>
+            <div className="detail-item"><span>Client Site</span><strong>{access?.profile?.assigned_site || '-'}</strong></div>
+          </div>
+        </div>
+      )}
 
       <div className="stats">
         {cards.map((card) => (

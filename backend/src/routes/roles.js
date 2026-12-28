@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { col, escapeRegex, nowSqlDateTime } from '../db/connection.js';
-import { requireAnyPerm, requireAuth, requirePerm } from '../middleware/auth.js';
+import { requireAnyPerm, requireAuth, requirePerm, requireSuperAdmin } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { uid } from '../utils/crypto.js';
@@ -21,19 +21,28 @@ router.get(
   requireAuth,
   requireAnyPerm(['roles.view', 'users.view', 'settings.access', 'superadmin.access']),
   asyncHandler(async (req, res) => {
+    const isSa = Boolean(req.access?.is_super_admin);
     const [roleDocs, permissions, rolePermissions] = await Promise.all([
       col('roles').find({}, { projection: { _id: 0 } }).sort({ is_super_admin: -1, name: 1 }).toArray(),
       col('permissions').find({}, { projection: { _id: 0 } }).sort({ sort_order: 1 }).toArray(),
       col('role_permissions').find({}, { projection: { _id: 0, role_id: 1, permission_id: 1 } }).toArray(),
     ]);
-    res.json({ roles: roleDocs.map(mapRole), permissions, rolePermissions });
+    // Non-Super-Admin users (Admins) must never see Super Admin or Admin roles
+    const visibleRoles = isSa
+      ? roleDocs
+      : roleDocs.filter((r) => !r.is_super_admin && r.slug !== 'super_admin' && r.slug !== 'admin');
+    res.json({
+      roles: visibleRoles.map(mapRole),
+      permissions: isSa ? permissions : [],
+      rolePermissions: isSa ? rolePermissions : [],
+    });
   })
 );
 
 router.post(
   '/',
   requireAuth,
-  requirePerm('roles.manage'),
+  requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const name = String(req.body?.name || '').trim();
     const description = String(req.body?.description || '').trim();
@@ -76,7 +85,7 @@ router.post(
 router.put(
   '/:id',
   requireAuth,
-  requirePerm('roles.manage'),
+  requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const role = await col('roles').findOne({ id: req.params.id }, { projection: { _id: 0 } });
     if (!role) return res.status(404).json({ error: 'Role not found.' });
@@ -106,7 +115,7 @@ router.put(
 router.delete(
   '/:id',
   requireAuth,
-  requirePerm('roles.manage'),
+  requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const role = await col('roles').findOne({ id: req.params.id }, { projection: { _id: 0 } });
     if (!role) return res.status(404).json({ error: 'Role not found.' });
@@ -135,7 +144,7 @@ router.delete(
 router.put(
   '/:id/permissions',
   requireAuth,
-  requirePerm('roles.manage'),
+  requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const role = await col('roles').findOne({ id: req.params.id }, { projection: { _id: 0 } });
     if (!role) return res.status(404).json({ error: 'Role not found.' });

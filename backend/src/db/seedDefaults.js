@@ -58,6 +58,7 @@ const ROLES = [
       'reports.view', 'reports.pdf', 'reports.excel',
       'idcards.view', 'idcards.download', 'idcards.print',
       'company.view', 'company.edit',
+      'users.view', 'users.create', 'users.edit', 'users.delete',
     ],
   },
   {
@@ -435,9 +436,9 @@ export async function seedDefaults(db) {
         }
       }
     } else {
-      // Non-destructively ensure new holiday permissions are added to existing default roles
+      // Non-destructively ensure new permissions are added to existing default roles
       const newPermKeys = dbRole.slug === 'admin'
-        ? ['holidays.view', 'holidays.manage']
+        ? ['holidays.view', 'holidays.manage', 'users.view', 'users.create', 'users.edit', 'users.delete']
         : ['holidays.view'];
       for (const k of newPermKeys) {
         if (!r.perms.includes(k)) continue;
@@ -499,4 +500,57 @@ export async function seedDefaults(db) {
     },
     { upsert: true }
   );
+
+  // Non-destructive backfill: map existing employees without owner_admin_id to their assigned Admin
+  const adminRole = roleBySlug.get('admin');
+  if (adminRole) {
+    const adminUserRoleDocs = await db.collection('user_roles').find({ role_id: adminRole.id }, { projection: { _id: 0, user_id: 1 } }).toArray();
+    const adminIds = adminUserRoleDocs.map((r) => r.user_id);
+    if (adminIds.length) {
+      const admins = await db.collection('users')
+        .find({ id: { $in: adminIds }, status: 'active', is_super_admin: { $nin: [1, true] } }, { projection: { _id: 0, id: 1, assigned_site: 1 } })
+        .toArray();
+      const adminIdSet = new Set(admins.map((a) => a.id));
+      const adminBySite = new Map();
+      for (const a of admins) {
+        const key = String(a.assigned_site || '').trim().toLowerCase();
+        if (key && !adminBySite.has(key)) adminBySite.set(key, a.id);
+      }
+
+      const unmappedEmps = await db.collection('employees')
+        .find(
+          { $or: [{ owner_admin_id: { $exists: false } }, { owner_admin_id: null }, { owner_admin_id: '' }] },
+          { projection: { _id: 0, id: 1, site: 1 } }
+        )
+        .toArray();
+
+      if (unmappedEmps.length) {
+        const allocRows = await db.collection('user_employee_allocations')
+          .find({ user_id: { $in: adminIds } }, { projection: { _id: 0, user_id: 1, employee_id: 1 } })
+          .toArray();
+        const adminByEmpId = new Map();
+        for (const al of allocRows) {
+          if (adminIdSet.has(al.user_id) && !adminByEmpId.has(al.employee_id)) {
+            adminByEmpId.set(al.employee_id, al.user_id);
+          }
+        }
+
+        const empOps = [];
+        for (const emp of unmappedEmps) {
+          const matchedAdminId = adminByEmpId.get(emp.id) || adminBySite.get(String(emp.site || '').trim().toLowerCase()) || '';
+          if (matchedAdminId) {
+            empOps.push({
+              updateOne: {
+                filter: { id: emp.id },
+                update: { $set: { owner_admin_id: matchedAdminId } },
+              },
+            });
+          }
+        }
+        if (empOps.length) {
+          await db.collection('employees').bulkWrite(empOps);
+        }
+      }
+    }
+  }
 }

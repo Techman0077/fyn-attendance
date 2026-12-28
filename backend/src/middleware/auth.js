@@ -1,11 +1,20 @@
 import { col } from '../db/connection.js';
 import { verifyToken } from '../utils/crypto.js';
 
-export async function getAllocatedEmployeeIds(userId) {
-  const rows = await col('user_employee_allocations')
-    .find({ user_id: userId }, { projection: { _id: 0, employee_id: 1 } })
-    .toArray();
-  return new Set(rows.map((r) => r.employee_id));
+export async function getAllocatedEmployeeIds(userId, userDoc = null) {
+  const [allocRows, ownedEmps] = await Promise.all([
+    col('user_employee_allocations')
+      .find({ user_id: userId }, { projection: { _id: 0, employee_id: 1 } })
+      .toArray(),
+    col('employees')
+      .find({ owner_admin_id: userId, employment_status: { $ne: 'resigned' } }, { projection: { _id: 0, id: 1 } })
+      .toArray(),
+  ]);
+  const ids = new Set();
+  for (const r of allocRows) if (r.employee_id) ids.add(r.employee_id);
+  for (const e of ownedEmps) if (e.id) ids.add(e.id);
+  if (userDoc?.employee_id) ids.add(userDoc.employee_id);
+  return ids;
 }
 
 export async function getAccessibleSitesForUser(user) {
@@ -68,9 +77,40 @@ export async function buildUserAccess(userId) {
     }
   }
 
+  const isAdmin = Boolean(!isSuperAdmin && role?.slug === 'admin');
+  const hierarchyLevel = isSuperAdmin ? 'super_admin' : (isAdmin ? 'admin' : 'user');
+
+  let ownerAdminName = '';
+  if (!isSuperAdmin && !isAdmin && user.owner_admin_id) {
+    const owner = await col('users').findOne(
+      { id: user.owner_admin_id, is_super_admin: { $nin: [1, true] } },
+      { projection: { _id: 0, full_name: 1 } }
+    );
+    ownerAdminName = owner?.full_name || '';
+  }
+
+  let employeeCode = user.employee_code || '';
+  if (!employeeCode && user.employee_id) {
+    const linkedEmp = await col('employees').findOne(
+      { id: user.employee_id },
+      { projection: { _id: 0, code: 1 } }
+    );
+    employeeCode = linkedEmp?.code || '';
+  }
+
   const allocatedCount = isSuperAdmin
-    ? await col('employees').countDocuments()
-    : await col('user_employee_allocations').countDocuments({ user_id: userId });
+    ? await col('employees').countDocuments({ employment_status: { $ne: 'resigned' } })
+    : (await getAllocatedEmployeeIds(userId, user)).size;
+
+  const assignedUsersCount = isAdmin
+    ? await col('users').countDocuments({
+        is_super_admin: { $nin: [1, true] },
+        $or: [
+          { owner_admin_id: userId },
+          { owner_admin_id: { $in: [null, ''] }, created_by: userId },
+        ],
+      })
+    : 0;
 
   return {
     profile: {
@@ -80,9 +120,16 @@ export async function buildUserAccess(userId) {
       email: user.email || '',
       phone: user.phone || '',
       assigned_site: user.assigned_site || '',
+      employee_id: user.employee_id || '',
+      employee_code: employeeCode,
+      owner_admin_id: user.owner_admin_id || '',
+      owner_admin_name: ownerAdminName,
       allocated_count: allocatedCount,
+      assigned_users_count: assignedUsersCount,
       status: user.status,
-      is_super_admin: Boolean(user.is_super_admin),
+      is_super_admin: Boolean(isSuperAdmin),
+      is_admin: isAdmin,
+      hierarchy_level: hierarchyLevel,
       is_initial_super_admin: Boolean(user.is_initial_super_admin),
     },
     role: role
@@ -94,6 +141,8 @@ export async function buildUserAccess(userId) {
         }
       : null,
     is_super_admin: Boolean(isSuperAdmin),
+    is_admin: isAdmin,
+    hierarchy_level: hierarchyLevel,
     permissions,
   };
 }
@@ -121,7 +170,7 @@ export async function requireAuth(req, res, next) {
     req.permSet = new Set(access.permissions);
     req.allocatedEmployeeIds = access.is_super_admin
       ? null
-      : await getAllocatedEmployeeIds(access.profile.id);
+      : await getAllocatedEmployeeIds(access.profile.id, access.profile);
     next();
   } catch (err) {
     next(err);

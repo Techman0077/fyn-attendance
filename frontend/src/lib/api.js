@@ -444,6 +444,15 @@ export async function saveRolePermissions(role, permissionIds) {
 // ============================================================================
 // USER MANAGEMENT
 // ============================================================================
+export async function fetchUsersSummary() {
+  return apiRequest('/api/users/summary');
+}
+
+export async function fetchAdminsList() {
+  const res = await apiRequest('/api/users/admins');
+  return res.admins || [];
+}
+
 export async function invokeAdminUsers(payload) {
   const action = payload?.action;
   if (action === 'list_users') {
