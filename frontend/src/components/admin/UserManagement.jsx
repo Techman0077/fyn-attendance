@@ -11,7 +11,6 @@ const emptyForm = {
   phone: '',
   assigned_site: '',
   owner_admin_id: '',
-  employee_id: '',
   auto_allocate_site: true,
   role_id: '',
   status: 'active',
@@ -95,7 +94,6 @@ export default function UserManagement({ users, roles, employees = [], access, o
       phone: u.phone || '',
       assigned_site: u.assigned_site || '',
       owner_admin_id: u.owner_admin_id || '',
-      employee_id: u.employee_id || '',
       auto_allocate_site: isCallerSuperAdmin && Boolean(u.assigned_site) && (u.allocated_count ?? 0) === 0,
       role_id: r?.id || '',
       status: u.status || 'active',
@@ -131,12 +129,11 @@ export default function UserManagement({ users, roles, employees = [], access, o
           phone: form.phone.trim(),
           assigned_site: form.assigned_site.trim(),
           owner_admin_id: isCallerSuperAdmin ? (form.owner_admin_id || '') : undefined,
-          employee_id: form.employee_id || '',
           auto_allocate_site: isCallerSuperAdmin && form.auto_allocate_site,
           role_id: form.role_id,
           status: form.status,
         });
-        const allocText = !form.employee_id && isCallerSuperAdmin && form.assigned_site.trim() && form.auto_allocate_site
+        const allocText = isCallerSuperAdmin && form.assigned_site.trim() && form.auto_allocate_site
           ? ` (${res?.allocated_count ?? 0} employee(s) allocated from "${form.assigned_site.trim()}")`
           : '';
         setMsg(`Account "${form.username.trim().toLowerCase()}" created successfully${allocText}.`);
@@ -441,33 +438,6 @@ export default function UserManagement({ users, roles, employees = [], access, o
                     </small>
                   )}
                 </label>
-                {modal.mode === 'create' && employees.length > 0 && (
-                  <label className="full">
-                    Link to Employee Record (optional)
-                    <select
-                      value={form.employee_id}
-                      onChange={(e) => {
-                        const empId = e.target.value;
-                        const emp = employees.find((x) => x.id === empId);
-                        setForm((p) => ({
-                          ...p,
-                          employee_id: empId,
-                          full_name: emp ? emp.name : p.full_name,
-                          assigned_site: emp?.site || p.assigned_site,
-                          username: !p.username && emp?.code ? emp.code.toLowerCase() : p.username,
-                          phone: emp?.contact || p.phone,
-                        }));
-                      }}
-                    >
-                      <option value="">-- Standalone Account (not linked) --</option>
-                      {employees.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.code} - {e.name}{e.site ? ` (${e.site})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
                 {isCallerSuperAdmin && adminAccounts.length > 0 && modal.user?.hierarchy_level !== 'super_admin' && modal.user?.hierarchy_level !== 'admin' && (
                   <label>
                     Assigned Admin (Owner)
