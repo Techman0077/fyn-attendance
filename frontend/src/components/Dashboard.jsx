@@ -31,17 +31,16 @@ export default function Dashboard({ employees, attendance, holidays = [], compan
   const [summary, setSummary] = useState(null);
 
   const isSuperAdmin = Boolean(access?.is_super_admin);
-  const isAdmin = Boolean(!isSuperAdmin && (access?.is_admin || access?.role?.slug === 'admin'));
   const canMarkAttendance = hasPerm(access, 'attendance.add') || hasPerm(access, 'attendance.edit');
 
   useEffect(() => {
-    if (!isSuperAdmin && !isAdmin) return undefined;
+    if (!isSuperAdmin) return undefined;
     let active = true;
     fetchUsersSummary()
       .then((res) => { if (active) setSummary(res); })
       .catch(() => {});
     return () => { active = false; };
-  }, [isSuperAdmin, isAdmin]);
+  }, [isSuperAdmin]);
 
   const dateRecordMap = useMemo(() => {
     const map = new Map();
@@ -224,20 +223,6 @@ export default function Dashboard({ employees, attendance, holidays = [], compan
           {onNavigate && (
             <button type="button" className="btn-sm primary" onClick={() => onNavigate('superadmin')}>
               Open Super Admin Panel
-            </button>
-          )}
-        </div>
-      )}
-
-      {isAdmin && (
-        <div className="panel" style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div><span className="muted" style={{ fontSize: 12 }}>Assigned Employees</span><div><strong style={{ fontSize: 20, color: '#0284c7' }}>{summary?.total_assigned_employees ?? counts.total}</strong></div></div>
-            <div><span className="muted" style={{ fontSize: 12 }}>Assigned Users</span><div><strong style={{ fontSize: 20, color: '#1d4ed8' }}>{summary?.total_assigned_users ?? access?.profile?.assigned_users_count ?? 0}</strong></div></div>
-          </div>
-          {onNavigate && hasPerm(access, 'users.view') && (
-            <button type="button" className="btn-sm primary" onClick={() => onNavigate('users')}>
-              Manage My Users
             </button>
           )}
         </div>

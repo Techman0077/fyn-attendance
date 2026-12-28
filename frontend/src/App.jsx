@@ -220,11 +220,11 @@ export default function App() {
 
     const list = [...menuSrc].sort((a, b) => (a.order || 0) - (b.order || 0));
 
-    // Ensure Admin always sees dedicated User Management menu (even with legacy saved menu_config)
+    // Ensure Admin always sees dedicated Manage My Users menu (even with legacy saved menu_config)
     if (isAdminUser && !list.some((m) => m.key === 'users')) {
       list.push({
         key: 'users',
-        label: 'User Management',
+        label: 'Manage My Users',
         icon: 'employees',
         order: 8,
         enabled: true,
@@ -233,7 +233,9 @@ export default function App() {
       });
     }
 
-    return list.filter((item) => {
+    return list.map((item) =>
+      item.key === 'users' ? { ...item, label: 'Manage My Users' } : item
+    ).filter((item) => {
       // STRICT VISIBILITY: Super Admin Panel is NEVER visible to Admin or normal Users
       if (item.key === 'superadmin') return Boolean(access.is_super_admin);
       if (item.key === 'users') return isAdminUser && hasPerm(access, 'users.view');
