@@ -501,7 +501,7 @@ export async function seedDefaults(db) {
     { upsert: true }
   );
 
-  // Non-destructive backfill: map existing employees without owner_admin_id to their assigned Admin
+  // Non-destructive backfill: map existing employees & unassigned Users to their assigned Admin
   const adminRole = roleBySlug.get('admin');
   if (adminRole) {
     const adminUserRoleDocs = await db.collection('user_roles').find({ role_id: adminRole.id }, { projection: { _id: 0, user_id: 1 } }).toArray();
@@ -516,7 +516,9 @@ export async function seedDefaults(db) {
         const key = String(a.assigned_site || '').trim().toLowerCase();
         if (key && !adminBySite.has(key)) adminBySite.set(key, a.id);
       }
+      const singleActiveAdminId = admins.length === 1 ? admins[0].id : '';
 
+      // 1. Backfill unassigned employees -> owner_admin_id
       const unmappedEmps = await db.collection('employees')
         .find(
           { $or: [{ owner_admin_id: { $exists: false } }, { owner_admin_id: null }, { owner_admin_id: '' }] },
@@ -524,20 +526,24 @@ export async function seedDefaults(db) {
         )
         .toArray();
 
-      if (unmappedEmps.length) {
-        const allocRows = await db.collection('user_employee_allocations')
-          .find({ user_id: { $in: adminIds } }, { projection: { _id: 0, user_id: 1, employee_id: 1 } })
-          .toArray();
-        const adminByEmpId = new Map();
-        for (const al of allocRows) {
-          if (adminIdSet.has(al.user_id) && !adminByEmpId.has(al.employee_id)) {
-            adminByEmpId.set(al.employee_id, al.user_id);
-          }
+      const allocRows = await db.collection('user_employee_allocations')
+        .find({ user_id: { $in: adminIds } }, { projection: { _id: 0, user_id: 1, employee_id: 1 } })
+        .toArray();
+      const adminByEmpId = new Map();
+      for (const al of allocRows) {
+        if (adminIdSet.has(al.user_id) && !adminByEmpId.has(al.employee_id)) {
+          adminByEmpId.set(al.employee_id, al.user_id);
         }
+      }
 
+      if (unmappedEmps.length) {
         const empOps = [];
         for (const emp of unmappedEmps) {
-          const matchedAdminId = adminByEmpId.get(emp.id) || adminBySite.get(String(emp.site || '').trim().toLowerCase()) || '';
+          const matchedAdminId =
+            adminByEmpId.get(emp.id) ||
+            adminBySite.get(String(emp.site || '').trim().toLowerCase()) ||
+            singleActiveAdminId ||
+            '';
           if (matchedAdminId) {
             empOps.push({
               updateOne: {
@@ -549,6 +555,63 @@ export async function seedDefaults(db) {
         }
         if (empOps.length) {
           await db.collection('employees').bulkWrite(empOps);
+        }
+      }
+
+      // 2. Backfill existing unassigned non-Admin, non-Super-Admin Users -> owner_admin_id
+      const saRole = roleBySlug.get('super_admin');
+      const saRoleUsers = saRole
+        ? await db.collection('user_roles').find({ role_id: saRole.id }, { projection: { _id: 0, user_id: 1 } }).toArray()
+        : [];
+      const excludeUserIds = new Set([...adminIds, ...saRoleUsers.map((r) => r.user_id)]);
+
+      const unmappedUsers = await db.collection('users')
+        .find(
+          {
+            is_super_admin: { $nin: [1, true] },
+            id: { $nin: [...excludeUserIds] },
+            $or: [{ owner_admin_id: { $exists: false } }, { owner_admin_id: null }, { owner_admin_id: '' }],
+          },
+          { projection: { _id: 0, id: 1, assigned_site: 1, employee_id: 1 } }
+        )
+        .toArray();
+
+      if (unmappedUsers.length) {
+        const allUserAllocs = await db.collection('user_employee_allocations')
+          .find({ user_id: { $in: unmappedUsers.map((u) => u.id) } }, { projection: { _id: 0, user_id: 1, employee_id: 1 } })
+          .toArray();
+        const empIdsByUser = new Map();
+        for (const al of allUserAllocs) {
+          if (!empIdsByUser.has(al.user_id)) empIdsByUser.set(al.user_id, []);
+          empIdsByUser.get(al.user_id).push(al.employee_id);
+        }
+
+        const userOps = [];
+        for (const u of unmappedUsers) {
+          let ownerId = adminBySite.get(String(u.assigned_site || '').trim().toLowerCase()) || '';
+          if (!ownerId && u.employee_id && adminByEmpId.has(u.employee_id)) {
+            ownerId = adminByEmpId.get(u.employee_id);
+          }
+          if (!ownerId) {
+            const uEmps = empIdsByUser.get(u.id) || [];
+            const hit = uEmps.find((eid) => adminByEmpId.has(eid));
+            if (hit) ownerId = adminByEmpId.get(hit);
+          }
+          if (!ownerId && singleActiveAdminId) {
+            ownerId = singleActiveAdminId;
+          }
+          if (ownerId) {
+            userOps.push({
+              updateOne: {
+                filter: { id: u.id },
+                update: { $set: { owner_admin_id: ownerId } },
+              },
+            });
+          }
+        }
+        if (userOps.length) {
+          await db.collection('users').bulkWrite(userOps);
+          console.log(`[Migration] Mapped ${userOps.length} existing user(s) to their assigned Admin.`);
         }
       }
     }

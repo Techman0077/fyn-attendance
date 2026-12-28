@@ -6,6 +6,9 @@ export default function ChangePasswordModal({ username, onClose }) {
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
@@ -53,37 +56,55 @@ export default function ChangePasswordModal({ username, onClose }) {
         <form onSubmit={submit} className="form" style={{ gridTemplateColumns: '1fr' }}>
           <label>
             Current Password
-            <input
-              type="password"
-              value={currentPw}
-              onChange={(e) => setCurrentPw(e.target.value)}
-              autoComplete="current-password"
-            />
+            <div className="pw">
+              <input
+                type={showCurrent ? 'text' : 'password'}
+                value={currentPw}
+                onChange={(e) => setCurrentPw(e.target.value)}
+                autoComplete="current-password"
+                disabled={busy}
+              />
+              <button type="button" className="ghost btn-sm" onClick={() => setShowCurrent((v) => !v)}>
+                {showCurrent ? 'Hide' : 'Show'}
+              </button>
+            </div>
           </label>
           <label>
             New Password (min 6 characters)
-            <input
-              type="password"
-              value={newPw}
-              onChange={(e) => setNewPw(e.target.value)}
-              autoComplete="new-password"
-            />
+            <div className="pw">
+              <input
+                type={showNew ? 'text' : 'password'}
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                autoComplete="new-password"
+                disabled={busy}
+              />
+              <button type="button" className="ghost btn-sm" onClick={() => setShowNew((v) => !v)}>
+                {showNew ? 'Hide' : 'Show'}
+              </button>
+            </div>
           </label>
           <label>
             Confirm New Password
-            <input
-              type="password"
-              value={confirmPw}
-              onChange={(e) => setConfirmPw(e.target.value)}
-              autoComplete="new-password"
-            />
+            <div className="pw">
+              <input
+                type={showConfirm ? 'text' : 'password'}
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                autoComplete="new-password"
+                disabled={busy}
+              />
+              <button type="button" className="ghost btn-sm" onClick={() => setShowConfirm((v) => !v)}>
+                {showConfirm ? 'Hide' : 'Show'}
+              </button>
+            </div>
           </label>
 
           {err && <div className="alert">{err}</div>}
           {msg && <div className="ok-banner">{msg}</div>}
 
           <div className="row-end">
-            <button type="button" onClick={onClose}>Close</button>
+            <button type="button" onClick={onClose} disabled={busy}>Close</button>
             <button type="submit" className="primary" disabled={busy}>
               {busy ? 'Updating...' : 'Update Password'}
             </button>

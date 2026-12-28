@@ -146,6 +146,7 @@ h3 { margin: 0 0 12px; }
 .dash-company-logo { width: 34px; height: 34px; object-fit: contain; border-radius: 8px; background: #fff; padding: 2px; border: 1px solid var(--line); flex-shrink: 0; }
 .top .user { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .top-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.header-sep { color: var(--line); font-weight: 400; user-select: none; }
 .menu { display: none; }
 .side-close { display: none; margin-left: auto; background: transparent; border: 0; color: #fff; padding: 4px; }
 .side-backdrop { display: none; }

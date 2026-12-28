@@ -392,7 +392,6 @@ export default function App() {
             {...commonProps}
             welcomeText={settings.branding?.welcomeText}
             onNavigate={navigate}
-            onOpenChangePassword={() => setShowPwModal(true)}
           />
         );
       case 'users':
@@ -488,12 +487,11 @@ export default function App() {
             )}
           </span>
           <div className="top-actions">
-            {access.is_super_admin && (
-              <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
-                <KeyIcon size={14} /> Password
-              </button>
-            )}
-            <button type="button" className="btn-sm" onClick={handleLogout}>Log out</button>
+            <button type="button" className="btn-sm btn-icon" onClick={() => setShowPwModal(true)}>
+              <KeyIcon size={14} /> Change Password
+            </button>
+            <span className="header-sep" aria-hidden="true">|</span>
+            <button type="button" className="btn-sm" onClick={handleLogout}>Logout</button>
           </div>
         </header>
 

@@ -484,18 +484,13 @@ router.put(
 
     const now = nowSqlDateTime();
     let nextIsSa = target.is_super_admin ? 1 : 0;
-    if (roleId) {
+    // Admins can edit only permitted profile fields (never change role or escalate privileges)
+    if (roleId && req.access.is_super_admin) {
       const role = await col('roles').findOne({ id: roleId }, { projection: { _id: 0 } });
       if (!role) return res.status(400).json({ error: 'Selected role not found.' });
       const roleIsSa = isRoleSuperAdmin(role);
       if ((target.is_initial_super_admin === 1 || target.is_initial_super_admin === true) && !roleIsSa) {
         return res.status(400).json({ error: 'Initial Super Admin role cannot be changed.' });
-      }
-      if ((roleIsSa || isRoleAdmin(role)) && !req.access.is_super_admin) {
-        return res.status(403).json({ error: 'Access denied: Admins cannot assign Admin or Super Admin roles.' });
-      }
-      if (userId === req.user.id && !req.access.is_super_admin) {
-        return res.status(403).json({ error: 'You cannot change your own role.' });
       }
       nextIsSa = roleIsSa ? 1 : 0;
 
@@ -506,6 +501,11 @@ router.put(
         assigned_at: now,
         assigned_by: req.user.id,
       });
+    } else if (roleId && !req.access.is_super_admin) {
+      const curRole = check.targetRole;
+      if (curRole && curRole.id !== roleId) {
+        return res.status(403).json({ error: 'Access denied: Admins cannot change user roles.' });
+      }
     }
 
     const updateFields = {
@@ -626,7 +626,7 @@ router.post(
 router.delete(
   '/:id',
   requireAuth,
-  requirePerm('users.delete'),
+  requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const userId = req.params.id;
     if (userId === req.user.id) return res.status(400).json({ error: 'You cannot delete your own account.' });

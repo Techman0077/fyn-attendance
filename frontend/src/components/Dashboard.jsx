@@ -4,7 +4,6 @@ import { cat, today, ymd, formatDateDMY, isSundayDate, findHolidayForEmpDate } f
 import { fetchUsersSummary } from '../lib/api.js';
 import { hasPerm } from '../lib/permissions.js';
 import EmployeePhoto from './EmployeePhoto.jsx';
-import { KeyIcon } from './Icons.jsx';
 
 const COL = {
   Present: '#16a34a',
@@ -24,7 +23,7 @@ function getStatusBadgeClass(statusKey) {
   return 'pending';
 }
 
-export default function Dashboard({ employees, attendance, holidays = [], company, access, welcomeText, onNavigate, onOpenChangePassword }) {
+export default function Dashboard({ employees, attendance, holidays = [], company, access, welcomeText, onNavigate }) {
   const t = today();
   const [selectedDate, setSelectedDate] = useState(t);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'present' | 'absent' | 'leave' | 'holiday' | 'sunday'
@@ -33,16 +32,16 @@ export default function Dashboard({ employees, attendance, holidays = [], compan
 
   const isSuperAdmin = Boolean(access?.is_super_admin);
   const isAdmin = Boolean(!isSuperAdmin && (access?.is_admin || access?.role?.slug === 'admin'));
-  const isNormalUser = !isSuperAdmin && !isAdmin;
   const canMarkAttendance = hasPerm(access, 'attendance.add') || hasPerm(access, 'attendance.edit');
 
   useEffect(() => {
+    if (!isSuperAdmin && !isAdmin) return undefined;
     let active = true;
     fetchUsersSummary()
       .then((res) => { if (active) setSummary(res); })
       .catch(() => {});
     return () => { active = false; };
-  }, []);
+  }, [isSuperAdmin, isAdmin]);
 
   const dateRecordMap = useMemo(() => {
     const map = new Map();
@@ -241,30 +240,6 @@ export default function Dashboard({ employees, attendance, holidays = [], compan
               Manage My Users
             </button>
           )}
-        </div>
-      )}
-
-      {isNormalUser && (
-        <div className="panel" style={{ marginTop: 14 }}>
-          <div className="bar">
-            <div>
-              <h3 style={{ margin: 0 }}>My Profile</h3>
-              <p className="muted" style={{ margin: '2px 0 0' }}>Your account details &amp; password management</p>
-            </div>
-            {onOpenChangePassword && (
-              <button type="button" className="btn-sm btn-icon" onClick={onOpenChangePassword}>
-                <KeyIcon size={14} /> Change My Password
-              </button>
-            )}
-          </div>
-          <div className="detail-grid" style={{ marginTop: 10 }}>
-            <div className="detail-item"><span>Full Name</span><strong>{access?.profile?.full_name || '-'}</strong></div>
-            <div className="detail-item"><span>Username</span><strong>{access?.profile?.username || '-'}</strong></div>
-            <div className="detail-item"><span>Employee ID</span><strong>{access?.profile?.employee_code || '-'}</strong></div>
-            <div className="detail-item"><span>Role</span><strong>{access?.role?.name || 'User'}</strong></div>
-            <div className="detail-item"><span>Assigned Admin</span><strong>{access?.profile?.owner_admin_name || '-'}</strong></div>
-            <div className="detail-item"><span>Client Site</span><strong>{access?.profile?.assigned_site || '-'}</strong></div>
-          </div>
         </div>
       )}
 

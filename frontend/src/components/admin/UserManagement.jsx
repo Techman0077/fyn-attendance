@@ -336,14 +336,16 @@ export default function UserManagement({ users, roles, employees = [], access, o
                           >
                             {u.status === 'active' ? 'Deactivate' : 'Activate'}
                           </button>
-                          <button
-                            type="button"
-                            className="btn-sm btn-icon danger"
-                            disabled={busy}
-                            onClick={() => handleDelete(u)}
-                          >
-                            <TrashIcon size={14} /> Delete
-                          </button>
+                          {isCallerSuperAdmin && (
+                            <button
+                              type="button"
+                              className="btn-sm btn-icon danger"
+                              disabled={busy}
+                              onClick={() => handleDelete(u)}
+                            >
+                              <TrashIcon size={14} /> Delete
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -496,7 +498,7 @@ export default function UserManagement({ users, roles, employees = [], access, o
                   Select Role *
                   <select
                     value={form.role_id}
-                    disabled={modal.user?.is_initial_super_admin}
+                    disabled={modal.user?.is_initial_super_admin || (!isCallerSuperAdmin && modal.mode === 'edit')}
                     onChange={(e) => setForm((p) => ({ ...p, role_id: e.target.value }))}
                   >
                     <option value="">Choose role</option>
