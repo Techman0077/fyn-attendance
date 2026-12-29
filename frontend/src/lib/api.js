@@ -77,44 +77,83 @@ function isRetryableStatus(status) {
   return status === 502 || status === 503 || status === 504;
 }
 
-function friendlyNetworkError(error, timedOut) {
+function isBrowserOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function classifyNetworkError(error, timedOut) {
+  if (isBrowserOffline()) {
+    return {
+      kind: 'offline',
+      message: 'No internet connection detected. Please check your network — we will reconnect automatically when you are back online.',
+    };
+  }
   if (timedOut) {
-    return 'Server did not respond in time (it may still be waking up). Please click Retry in a few seconds.';
+    return {
+      kind: 'server_down',
+      message: 'Server is taking longer than usual to wake up. Please wait a moment or click Retry.',
+    };
   }
   const msg = String(error?.message || '');
   if (
     error?.name === 'TypeError' ||
     /failed to fetch|networkerror|load failed|fetch failed/i.test(msg)
   ) {
-    return 'Backend server is currently unavailable. Please check your internet connection and try again shortly.';
+    return {
+      kind: 'server_down',
+      message: 'Unable to reach the backend server right now. It may be waking up — please wait a moment or click Retry.',
+    };
   }
-  return msg || 'Network request failed. Please try again.';
+  return {
+    kind: 'server_down',
+    message: msg || 'Network request failed. Please try again.',
+  };
 }
 
-async function fetchWithTimeout(url, options = {}, { timeoutMs = API_TIMEOUT_MS, retries = 1 } = {}) {
+function createAbortError() {
+  const e = new Error('Request cancelled');
+  e.name = 'AbortError';
+  e.abortedByCaller = true;
+  return e;
+}
+
+async function fetchWithTimeout(url, options = {}, { timeoutMs = API_TIMEOUT_MS, retries = 1, signal } = {}) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal?.aborted) throw createAbortError();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
     try {
       const res = await fetch(url, { ...options, signal: controller.signal });
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
       if (isRetryableStatus(res.status) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt)));
         continue;
       }
       return res;
     } catch (err) {
       clearTimeout(timer);
-      timedOut = err?.name === 'AbortError';
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (signal?.aborted && !timedOut) {
+        throw createAbortError();
+      }
       lastErr = err;
-      if (attempt < retries && !timedOut) {
-        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      if (attempt < retries && !timedOut && !isBrowserOffline()) {
+        await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt)));
         continue;
       }
-      const wrapped = new Error(friendlyNetworkError(err, timedOut));
+      const { kind, message } = classifyNetworkError(err, timedOut);
+      const wrapped = new Error(message);
       wrapped.isNetworkError = true;
+      wrapped.kind = kind;
       wrapped.timedOut = timedOut;
       throw wrapped;
     }
@@ -142,43 +181,67 @@ async function apiRequest(path, options = {}, meta = {}) {
     {
       timeoutMs: meta.timeoutMs || API_TIMEOUT_MS,
       retries: meta.retries !== undefined ? meta.retries : (options.method && options.method !== 'GET' ? 0 : 1),
+      signal: meta.signal,
     }
   );
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data?.error || `Request failed (${res.status})`);
+    const fallbackMsg = res.status >= 500
+      ? 'Server is temporarily unavailable. Please try again in a few seconds.'
+      : `Request failed (${res.status})`;
+    const err = new Error(data?.error || fallbackMsg);
     err.status = res.status;
     err.data = data;
+    err.kind = res.status === 401 || res.status === 403 ? 'auth' : (res.status >= 500 ? 'server_down' : 'validation');
     throw err;
   }
   return data;
 }
 
-export async function checkBackendHealth() {
+export async function checkBackendHealth(options = {}) {
+  if (isBrowserOffline()) {
+    return {
+      ok: false,
+      isNetworkError: true,
+      kind: 'offline',
+      error: 'No internet connection detected.',
+    };
+  }
   try {
     const res = await fetchWithTimeout(
       `${API_BASE}${API_ENDPOINTS.health}`,
       { method: 'GET', cache: 'no-store' },
-      { timeoutMs: HEALTH_TIMEOUT_MS, retries: 0 }
+      { timeoutMs: HEALTH_TIMEOUT_MS, retries: 0, signal: options.signal }
     );
     const data = await res.json().catch(() => ({}));
-    const healthy = res.ok && Boolean(data.success || data.ok);
-    return { ok: healthy, status: res.status, ...data };
+    const healthy = res.ok && Boolean(data.success || data.ok) && data.database !== 'disconnected';
+    return {
+      ok: healthy,
+      status: res.status,
+      kind: healthy ? 'ok' : 'server_down',
+      ...data,
+    };
   } catch (err) {
-    return { ok: false, isNetworkError: Boolean(err?.isNetworkError), error: err?.message || 'Backend unavailable' };
+    if (err?.abortedByCaller) return { ok: false, aborted: true };
+    return {
+      ok: false,
+      isNetworkError: Boolean(err?.isNetworkError),
+      kind: err?.kind || 'server_down',
+      error: err?.message || 'Backend unavailable',
+    };
   }
 }
 
 // ============================================================================
 // AUTHENTICATION & BOOTSTRAP
 // ============================================================================
-export async function fetchPublicBootstrap() {
+export async function fetchPublicBootstrap(options = {}) {
   try {
     const data = await apiRequest(
       API_ENDPOINTS.bootstrap,
       {},
-      { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+      { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1, signal: options.signal }
     );
     return {
       ok: true,
@@ -190,9 +253,13 @@ export async function fetchPublicBootstrap() {
       active_theme: data.active_theme || null,
     };
   } catch (err) {
+    if (err?.abortedByCaller) {
+      return { ok: false, aborted: true };
+    }
     return {
       ok: false,
       isNetworkError: Boolean(err?.isNetworkError),
+      kind: err?.kind || 'server_down',
       error: err?.message || '',
       branding: DEFAULT_BRANDING,
       colors: DEFAULT_COLORS,
@@ -203,10 +270,12 @@ export async function fetchPublicBootstrap() {
   }
 }
 
-export async function signInWithUsername(username, password) {
+export async function signInWithUsername(username, password, options = {}) {
   const cleanUsername = String(username || '').trim().toLowerCase();
   if (!cleanUsername || !password) {
-    throw new Error('Username and password are required.');
+    const err = new Error('Username and password are required.');
+    err.kind = 'validation';
+    throw err;
   }
   const data = await apiRequest(
     API_ENDPOINTS.login,
@@ -214,7 +283,7 @@ export async function signInWithUsername(username, password) {
       method: 'POST',
       body: JSON.stringify({ username: cleanUsername, password }),
     },
-    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1 }
+    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 0, signal: options.signal }
   );
   setAuthToken(data.token);
   return data.access;

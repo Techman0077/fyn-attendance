@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { checkBackendHealth, resolveAssetUrl, signInWithUsername } from '../lib/api.js';
 import { DEFAULT_BRANDING, DEFAULT_LOGIN_CONFIG } from '../lib/themes.js';
 import { LockIcon } from './Icons.jsx';
@@ -19,6 +19,24 @@ export default function Login({
   const [busy, setBusy] = useState(false);
   const [logoBroken, setLogoBroken] = useState(false);
   const [wakingMsg, setWakingMsg] = useState('');
+  const submitLockRef = useRef(false);
+  const abortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  // Automatically clear stale network errors once the server recovers
+  useEffect(() => {
+    if (connStatus === 'ok') {
+      setErr((prev) => (/unavailable|reach|internet|taking longer/i.test(prev) ? '' : prev));
+    }
+  }, [connStatus]);
+
+  const isConnecting = !previewMode && (connStatus === 'waking' || connStatus === 'checking');
+  const isDisconnected = !previewMode && (connStatus === 'offline' || connStatus === 'network_offline');
 
   const cfg = { ...DEFAULT_LOGIN_CONFIG, ...loginConfig };
   const brand = { ...DEFAULT_BRANDING, ...branding };
@@ -39,36 +57,50 @@ export default function Login({
 
   const submit = async (e) => {
     e.preventDefault();
-    if (previewMode) return;
+    if (previewMode || submitLockRef.current || isConnecting) return;
     if (!u.trim() || !p) {
       setErr('Enter your username and password.');
       return;
     }
+    submitLockRef.current = true;
     setBusy(true);
     setErr('');
     setWakingMsg('');
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     const slowTimer = setTimeout(() => {
-      setWakingMsg('Waking up server, please wait...');
-    }, 3500);
+      setWakingMsg('Connecting to server... Please wait.');
+    }, 2500);
     try {
-      const access = await signInWithUsername(u, p);
+      const access = await signInWithUsername(u, p, { signal: controller.signal });
       clearTimeout(slowTimer);
       setWakingMsg('');
       onLoginSuccess?.(access);
     } catch (error) {
       clearTimeout(slowTimer);
       setWakingMsg('');
-      if (error?.isNetworkError) {
-        const health = await checkBackendHealth();
+      if (error?.abortedByCaller) return;
+      if (error?.kind === 'auth') {
+        setErr(error?.message || 'Invalid username or password.');
+      } else if (error?.kind === 'offline') {
+        setErr('No internet connection detected. Please check your network and try again.');
+      } else if (error?.isNetworkError || error?.kind === 'server_down') {
+        const health = await checkBackendHealth({ signal: controller.signal });
+        if (health.aborted) return;
         if (health.ok) {
-          setErr('Server just woke up and is ready. Please click Sign in again.');
+          setErr('Server is now ready. Please click Sign in again.');
         } else {
-          setErr(error?.message || 'Unable to reach the backend server. Please try again in a few seconds.');
+          setErr(error?.message || 'Server is temporarily unavailable. Please try again in a few seconds.');
+          onRetryConnection?.();
         }
       } else {
         setErr(error?.message || 'Sign-in failed. Please verify your username and password.');
       }
     } finally {
+      clearTimeout(slowTimer);
+      submitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -134,14 +166,24 @@ export default function Login({
             </div>
           </label>
 
-          {connStatus === 'waking' && !err && !wakingMsg && (
+          {isConnecting && !err && !wakingMsg && (
             <div className="info-banner" style={{ margin: 0 }}>
-              Waking up server, please wait...
+              Connecting to server... Please wait.
+            </div>
+          )}
+          {connStatus === 'network_offline' && !err && !wakingMsg && (
+            <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <span>No internet connection detected. Waiting to reconnect automatically...</span>
+              {onRetryConnection && (
+                <button type="button" className="btn-sm" onClick={onRetryConnection}>
+                  Retry
+                </button>
+              )}
             </div>
           )}
           {connStatus === 'offline' && !err && !wakingMsg && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <span>Backend server is currently unavailable. Please try again.</span>
+              <span>Server is temporarily unavailable. Please try again shortly.</span>
               {onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry Connection
@@ -150,15 +192,24 @@ export default function Login({
             </div>
           )}
           {wakingMsg && <div className="info-banner" style={{ margin: 0 }}>{wakingMsg}</div>}
-          {err && <div className="alert" style={{ margin: 0 }}>{err}</div>}
+          {err && (
+            <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <span>{err}</span>
+              {isDisconnected && onRetryConnection && (
+                <button type="button" className="btn-sm" onClick={onRetryConnection}>
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
 
           <button
             className="primary"
             type="submit"
-            disabled={busy}
+            disabled={busy || isConnecting}
             style={{ background: effectiveBtnColor, borderColor: effectiveBtnColor }}
           >
-            {busy ? 'Signing in...' : 'Sign in'}
+            {busy ? 'Signing in...' : isConnecting ? 'Connecting...' : 'Sign in'}
           </button>
 
           <small className="muted">

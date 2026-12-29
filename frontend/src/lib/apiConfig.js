@@ -6,8 +6,9 @@ export const DEVELOPMENT_API_URL = 'http://localhost:4000';
 
 export const API_TIMEOUT_MS = 25000;
 export const AUTH_TIMEOUT_MS = 60000;
-export const HEALTH_TIMEOUT_MS = 20000;
-export const HEALTH_RETRY_DELAYS_MS = [3000, 6000, 10000]; // max 3 limited retries
+export const HEALTH_TIMEOUT_MS = 25000;
+// Exponential backoff delays (max 5 retries ≈ 62s total window for full Render cold start)
+export const HEALTH_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 32000];
 
 function isLocalhostUrl(url) {
   return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(String(url || '').trim());

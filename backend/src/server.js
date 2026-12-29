@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { CONFIG, isAllowedOrigin } from './config.js';
-import { closeDatabase, getDb, initDatabase, isDatabaseConnected } from './db/connection.js';
+import { closeDatabase, ensureDbConnection, initDatabase, isDatabaseConnected, pingDatabase } from './db/connection.js';
 import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
@@ -55,11 +55,15 @@ app.use('/uploads', express.static(CONFIG.uploadsDir));
 app.get('/api/health', async (req, res) => {
   let dbConnected = false;
   if (isDatabaseConnected()) {
+    dbConnected = await pingDatabase();
+  }
+  if (!dbConnected) {
+    // Non-blocking quick reconnect attempt on health probe
     try {
-      await getDb().command({ ping: 1 });
-      dbConnected = true;
+      await ensureDbConnection();
+      dbConnected = await pingDatabase();
     } catch (err) {
-      console.error('[Health] MongoDB ping failed:', err?.message || err);
+      console.error('[Health] MongoDB reconnect failed:', err?.message || err);
       dbConnected = false;
     }
   }
@@ -67,14 +71,29 @@ app.get('/api/health', async (req, res) => {
     success: dbConnected,
     ok: dbConnected,
     server: 'running',
+    status: dbConnected ? 'healthy' : 'degraded',
     database: dbConnected ? 'connected' : 'disconnected',
-    database_name: CONFIG.mongoDbName,
     db_connected: dbConnected,
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     service: 'attendance-system-backend',
-    storage: getMediaStorageMode(),
   });
+});
+
+// Ensure MongoDB connection is available before serving API routes (handles brief Atlas hiccups gracefully)
+app.use('/api', async (req, res, next) => {
+  if (req.method === 'OPTIONS' || req.path === '/health') return next();
+  if (isDatabaseConnected()) return next();
+  try {
+    await ensureDbConnection();
+    next();
+  } catch (err) {
+    console.error('[DB] Unavailable during API request:', err?.message || err);
+    res.status(503).json({
+      error: 'Database is temporarily reconnecting. Please try again in a few seconds.',
+      code: 'DB_RECONNECTING',
+    });
+  }
 });
 
 app.use('/api/auth', authRoutes);
@@ -96,8 +115,18 @@ app.use((req, res) => {
 
 app.use((err, req, res, next) => {
   ensureCorsHeaders(req, res);
-  console.error(err);
-  res.status(err?.status || 500).json({ error: err?.message || 'Internal server error' });
+  const msg = String(err?.message || 'Internal server error');
+  const isMongoTransient = /MongoNetwork|MongoServerSelection|MongoNotConnected|topology was destroyed/i.test(
+    `${err?.name || ''} ${msg}`
+  );
+  console.error('[API Error]', msg);
+  if (isMongoTransient) {
+    return res.status(503).json({
+      error: 'Database is temporarily reconnecting. Please try again in a few seconds.',
+      code: 'DB_RECONNECTING',
+    });
+  }
+  res.status(err?.status || 500).json({ error: msg });
 });
 
 async function initDatabaseWithRetry(maxAttempts = 4, delayMs = 2500) {

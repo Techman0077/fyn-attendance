@@ -85,40 +85,22 @@ export default function App() {
   const [page, setPage] = useState(readHashRoute);
   const [open, setOpen] = useState(false);
   const [showPwModal, setShowPwModal] = useState(false);
-  const [connStatus, setConnStatus] = useState('ok'); // 'ok' | 'waking' | 'offline'
+  const [connStatus, setConnStatus] = useState('checking'); // 'checking' | 'ok' | 'waking' | 'offline' | 'network_offline'
   const wakeActiveRef = useRef(false);
+  const wakeAbortRef = useRef(null);
   const mountedRef = useRef(true);
+  const accessRef = useRef(null);
+
+  useEffect(() => {
+    accessRef.current = access;
+  }, [access]);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const runHealthWakeUp = useCallback(async () => {
-    if (wakeActiveRef.current) return;
-    wakeActiveRef.current = true;
-    setConnStatus('waking');
-    try {
-      for (let i = 0; i < HEALTH_RETRY_DELAYS_MS.length; i++) {
-        if (!mountedRef.current) return;
-        const health = await checkBackendHealth();
-        if (!mountedRef.current) return;
-        if (health.ok) {
-          setConnStatus('ok');
-          const fresh = await fetchPublicBootstrap();
-          if (mountedRef.current && fresh.ok) {
-            setPublicBootstrap(fresh);
-          }
-          return;
-        }
-        if (i < HEALTH_RETRY_DELAYS_MS.length - 1) {
-          await new Promise((r) => setTimeout(r, HEALTH_RETRY_DELAYS_MS[i]));
-        }
-      }
-      if (mountedRef.current) setConnStatus('offline');
-    } finally {
-      wakeActiveRef.current = false;
-    }
+    return () => {
+      mountedRef.current = false;
+      wakeAbortRef.current?.abort();
+    };
   }, []);
 
   const loadAuthenticatedWorkspace = useCallback(async (knownAccess = null) => {
@@ -128,10 +110,11 @@ export default function App() {
         setAuthToken('');
         setAccess(null);
         setAuthError('Your account is inactive or no longer exists. Contact the Super Admin.');
-        return;
+        return { ok: false, kind: 'auth' };
       }
       setAccess(myAccess);
       setAuthError('');
+      setConnStatus('ok');
 
       const [{ settings: loadedSettings, themes: loadedThemes }, emps, atts, hols] = await Promise.all([
         fetchAppSettingsAndThemes(),
@@ -157,40 +140,139 @@ export default function App() {
         active_theme_id: loadedSettings.active_theme_id,
         active_theme: nextTheme,
       });
+      return { ok: true };
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) {
+        // Real auth failure: clear session cleanly
         setAuthToken('');
         setAccess(null);
+        setAuthError(error?.message || 'Session expired. Please sign in again.');
+        return { ok: false, kind: 'auth' };
       }
-      setAuthError(error?.message || 'Session expired. Please sign in again.');
+      // Temporary connection/server issue: NEVER wipe the user's JWT token or force logout!
+      if (error?.kind === 'offline') {
+        setConnStatus('network_offline');
+      } else {
+        setConnStatus('waking');
+      }
+      setAuthError('');
+      return { ok: false, kind: error?.kind || 'server_down' };
     }
   }, []);
 
+  const runHealthWakeUp = useCallback(async () => {
+    if (wakeActiveRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setConnStatus('network_offline');
+      return;
+    }
+    wakeActiveRef.current = true;
+    wakeAbortRef.current?.abort();
+    const controller = new AbortController();
+    wakeAbortRef.current = controller;
+    setConnStatus('waking');
+
+    try {
+      for (let i = 0; i < HEALTH_RETRY_DELAYS_MS.length; i++) {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const health = await checkBackendHealth({ signal: controller.signal });
+        if (!mountedRef.current || controller.signal.aborted || health.aborted) return;
+
+        if (health.ok) {
+          setConnStatus('ok');
+          const token = getAuthToken();
+          if (token && !accessRef.current) {
+            await loadAuthenticatedWorkspace();
+          } else if (!token) {
+            const fresh = await fetchPublicBootstrap({ signal: controller.signal });
+            if (mountedRef.current && fresh.ok) {
+              setPublicBootstrap(fresh);
+            }
+          }
+          return;
+        }
+
+        if (health.kind === 'offline') {
+          setConnStatus('network_offline');
+          return;
+        }
+
+        if (i < HEALTH_RETRY_DELAYS_MS.length - 1) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, HEALTH_RETRY_DELAYS_MS[i]);
+            controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+        }
+      }
+      if (mountedRef.current && !controller.signal.aborted) {
+        setConnStatus('offline');
+      }
+    } finally {
+      wakeActiveRef.current = false;
+    }
+  }, [loadAuthenticatedWorkspace]);
+
+  // Automatic recovery when internet returns or tab regains focus
   useEffect(() => {
+    const onOffline = () => {
+      wakeAbortRef.current?.abort();
+      setConnStatus('network_offline');
+    };
+    const onOnline = () => {
+      runHealthWakeUp();
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [runHealthWakeUp]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     let active = true;
 
     async function init() {
-      const pub = await fetchPublicBootstrap();
-      if (!active) return;
-      setPublicBootstrap(pub);
+      // Lightweight health check first so a sleeping Render server wakes up cleanly before fetching 173KB bootstrap
+      const health = await checkBackendHealth({ signal: controller.signal });
+      if (!active || health.aborted) return;
+
+      if (!health.ok) {
+        setBooting(false);
+        if (health.kind === 'offline') {
+          setConnStatus('network_offline');
+        } else {
+          runHealthWakeUp();
+        }
+        return;
+      }
+
+      setConnStatus('ok');
+      const pub = await fetchPublicBootstrap({ signal: controller.signal });
+      if (!active || pub.aborted) return;
+      if (pub.ok) {
+        setPublicBootstrap(pub);
+      }
 
       const token = getAuthToken();
       if (token) {
-        await loadAuthenticatedWorkspace();
-        if (active) setConnStatus('ok');
+        const ws = await loadAuthenticatedWorkspace();
+        if (!active) return;
+        if (!ws.ok && ws.kind !== 'auth') {
+          runHealthWakeUp();
+        }
       } else {
         applyThemeAndSettings(pub.branding, pub.colors, pub.active_theme);
-        if (!pub.ok && pub.isNetworkError) {
-          runHealthWakeUp();
-        } else {
-          setConnStatus('ok');
-        }
       }
       if (active) setBooting(false);
     }
 
     init();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [loadAuthenticatedWorkspace, runHealthWakeUp]);
 
   const activeTheme = useMemo(() => {
@@ -480,6 +562,12 @@ export default function App() {
             />
           )}
           <span className="header-subtext">{settings.branding?.headerText || 'Attendance Portal'}</span>
+          {connStatus === 'network_offline' && (
+            <span className="tag absent">Offline — waiting to reconnect</span>
+          )}
+          {connStatus === 'waking' && (
+            <span className="tag leave">Reconnecting to server...</span>
+          )}
           {previewTheme && <span className="tag leave">Theme Preview Active</span>}
           <span className="user">
             <b className="user-name">{access.profile.full_name}</b>{' '}

@@ -4,6 +4,8 @@ import { seedDefaults } from './seedDefaults.js';
 
 let client = null;
 let database = null;
+let connectPromise = null;
+let indexesSeeded = false;
 
 export function nowSqlDateTime() {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -32,6 +34,16 @@ export function getDb() {
 
 export function isDatabaseConnected() {
   return Boolean(client && database);
+}
+
+export async function pingDatabase() {
+  if (!database) return false;
+  try {
+    await database.command({ ping: 1 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function col(name) {
@@ -108,41 +120,67 @@ async function ensureIndexes(db) {
 
 export async function initDatabase() {
   if (database) return database;
+  if (connectPromise) return connectPromise;
   if (!CONFIG.mongoUri) {
     throw new Error(
       'Missing MongoDB connection URI. Set MONGODB_URI (or DB_PATH with a mongodb:// or mongodb+srv:// URI) in environment variables.'
     );
   }
 
-  const nextClient = new MongoClient(CONFIG.mongoUri, {
-    serverSelectionTimeoutMS: 15000,
-    connectTimeoutMS: 15000,
-  });
+  connectPromise = (async () => {
+    const nextClient = new MongoClient(CONFIG.mongoUri, {
+      serverSelectionTimeoutMS: 30000,
+      connectTimeoutMS: 20000,
+      socketTimeoutMS: 45000,
+      heartbeatFrequencyMS: 10000,
+      maxPoolSize: 10,
+      retryWrites: true,
+      retryReads: true,
+    });
 
-  nextClient.on('error', (err) => {
-    console.error('[DB] MongoDB client error:', err?.message || err);
-  });
-  nextClient.on('close', () => {
-    console.warn('[DB] MongoDB connection closed.');
-  });
+    nextClient.on('error', (err) => {
+      console.error('[DB] MongoDB client error:', err?.message || err);
+    });
+    nextClient.on('close', () => {
+      console.warn('[DB] MongoDB connection closed.');
+      if (client === nextClient) {
+        client = null;
+        database = null;
+      }
+    });
 
-  try {
-    await nextClient.connect();
-    const nextDb = nextClient.db(CONFIG.mongoDbName);
-    await nextDb.command({ ping: 1 });
-    client = nextClient;
-    database = nextDb;
-    console.log(`[DB] Connected to MongoDB database: ${CONFIG.mongoDbName}`);
+    try {
+      await nextClient.connect();
+      const nextDb = nextClient.db(CONFIG.mongoDbName);
+      await nextDb.command({ ping: 1 });
+      client = nextClient;
+      database = nextDb;
+      console.log(`[DB] Connected to MongoDB database: ${CONFIG.mongoDbName}`);
 
-    await ensureIndexes(database);
-    await seedDefaults(database);
-    return database;
-  } catch (err) {
-    await nextClient.close().catch(() => {});
-    client = null;
-    database = null;
-    throw err;
-  }
+      if (!indexesSeeded) {
+        await ensureIndexes(database);
+        await seedDefaults(database);
+        indexesSeeded = true;
+      }
+      return database;
+    } catch (err) {
+      await nextClient.close().catch(() => {});
+      if (client === nextClient) {
+        client = null;
+        database = null;
+      }
+      throw err;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
+}
+
+export async function ensureDbConnection() {
+  if (database) return database;
+  return initDatabase();
 }
 
 export async function closeDatabase() {
