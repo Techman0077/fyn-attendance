@@ -14,7 +14,7 @@ import {
   resolveAssetUrl,
   signOutUser,
 } from './lib/api.js';
-import { HEALTH_RETRY_DELAYS_MS } from './lib/apiConfig.js';
+import { HEALTH_TIMEOUT_MS } from './lib/apiConfig.js';
 import { hasPerm } from './lib/permissions.js';
 import {
   DEFAULT_BRANDING,
@@ -160,66 +160,71 @@ export default function App() {
     }
   }, []);
 
-  const runHealthWakeUp = useCallback(async () => {
-    if (wakeActiveRef.current) return;
+  const runHealthCheck = useCallback(async () => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      wakeAbortRef.current?.abort();
       setConnStatus('network_offline');
       return;
     }
-    wakeActiveRef.current = true;
+
+    // Cancel any previous check so manual Retry always runs immediately
     wakeAbortRef.current?.abort();
     const controller = new AbortController();
     wakeAbortRef.current = controller;
-    setConnStatus('waking');
+    wakeActiveRef.current = true;
+    setConnStatus('checking');
+
+    // Hard safety cap matching HEALTH_TIMEOUT_MS so UI never stays stuck on "Connecting..."
+    const safetyTimer = setTimeout(() => {
+      if (mountedRef.current && !controller.signal.aborted) {
+        controller.abort();
+        setConnStatus('offline');
+      }
+    }, HEALTH_TIMEOUT_MS + 500);
 
     try {
-      for (let i = 0; i < HEALTH_RETRY_DELAYS_MS.length; i++) {
-        if (!mountedRef.current || controller.signal.aborted) return;
-        const health = await checkBackendHealth({ signal: controller.signal });
-        if (!mountedRef.current || controller.signal.aborted || health.aborted) return;
+      const health = await checkBackendHealth({ signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted || health.aborted) return;
 
-        if (health.ok) {
-          setConnStatus('ok');
-          const token = getAuthToken();
-          if (token && !accessRef.current) {
-            await loadAuthenticatedWorkspace();
-          } else if (!token) {
-            const fresh = await fetchPublicBootstrap({ signal: controller.signal });
-            if (mountedRef.current && fresh.ok) {
-              setPublicBootstrap(fresh);
-            }
+      if (health.ok) {
+        setConnStatus('ok');
+        const token = getAuthToken();
+        if (token && !accessRef.current) {
+          await loadAuthenticatedWorkspace();
+        } else if (!token) {
+          const fresh = await fetchPublicBootstrap({ signal: controller.signal });
+          if (mountedRef.current && fresh.ok) {
+            setPublicBootstrap(fresh);
           }
-          return;
         }
-
-        if (health.kind === 'offline') {
-          setConnStatus('network_offline');
-          return;
-        }
-
-        if (i < HEALTH_RETRY_DELAYS_MS.length - 1) {
-          await new Promise((resolve) => {
-            const t = setTimeout(resolve, HEALTH_RETRY_DELAYS_MS[i]);
-            controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-          });
-        }
+        return;
       }
+
+      if (health.kind === 'offline') {
+        setConnStatus('network_offline');
+      } else {
+        setConnStatus('offline');
+      }
+    } catch {
       if (mountedRef.current && !controller.signal.aborted) {
         setConnStatus('offline');
       }
     } finally {
-      wakeActiveRef.current = false;
+      clearTimeout(safetyTimer);
+      if (wakeAbortRef.current === controller) {
+        wakeActiveRef.current = false;
+      }
     }
   }, [loadAuthenticatedWorkspace]);
 
-  // Automatic recovery when internet returns or tab regains focus
+  // Automatic recovery when internet returns or tab goes offline
   useEffect(() => {
     const onOffline = () => {
       wakeAbortRef.current?.abort();
       setConnStatus('network_offline');
     };
     const onOnline = () => {
-      runHealthWakeUp();
+      runHealthCheck();
     };
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
@@ -227,45 +232,45 @@ export default function App() {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
     };
-  }, [runHealthWakeUp]);
+  }, [runHealthCheck]);
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
 
     async function init() {
-      // Lightweight health check first so a sleeping Render server wakes up cleanly before fetching 173KB bootstrap
+      const token = getAuthToken();
+
+      // If no saved session, show Login page immediately and run a 15s max health check without blocking user input
+      if (!token) {
+        if (active) setBooting(false);
+        await runHealthCheck();
+        return;
+      }
+
+      // With saved session, verify server health first (max 15s) before loading workspace
       const health = await checkBackendHealth({ signal: controller.signal });
       if (!active || health.aborted) return;
 
       if (!health.ok) {
         setBooting(false);
-        if (health.kind === 'offline') {
-          setConnStatus('network_offline');
-        } else {
-          runHealthWakeUp();
-        }
+        setConnStatus(health.kind === 'offline' ? 'network_offline' : 'offline');
         return;
       }
 
       setConnStatus('ok');
-      const pub = await fetchPublicBootstrap({ signal: controller.signal });
-      if (!active || pub.aborted) return;
-      if (pub.ok) {
+      const [pub, ws] = await Promise.all([
+        fetchPublicBootstrap({ signal: controller.signal }),
+        loadAuthenticatedWorkspace(),
+      ]);
+      if (!active) return;
+      if (pub && pub.ok) {
         setPublicBootstrap(pub);
       }
-
-      const token = getAuthToken();
-      if (token) {
-        const ws = await loadAuthenticatedWorkspace();
-        if (!active) return;
-        if (!ws.ok && ws.kind !== 'auth') {
-          runHealthWakeUp();
-        }
-      } else {
-        applyThemeAndSettings(pub.branding, pub.colors, pub.active_theme);
+      if (!ws.ok && ws.kind !== 'auth') {
+        setConnStatus(ws.kind === 'offline' ? 'network_offline' : 'offline');
       }
-      if (active) setBooting(false);
+      setBooting(false);
     }
 
     init();
@@ -273,7 +278,7 @@ export default function App() {
       active = false;
       controller.abort();
     };
-  }, [loadAuthenticatedWorkspace, runHealthWakeUp]);
+  }, [loadAuthenticatedWorkspace, runHealthCheck]);
 
   const activeTheme = useMemo(() => {
     if (previewTheme) return previewTheme;
@@ -423,7 +428,7 @@ export default function App() {
           loginConfig={publicBootstrap.login_config}
           activeTheme={publicBootstrap.active_theme}
           connStatus={connStatus}
-          onRetryConnection={runHealthWakeUp}
+          onRetryConnection={runHealthCheck}
           onLoginSuccess={async (loginAccess) => {
             setConnStatus('ok');
             await loadAuthenticatedWorkspace(loginAccess);

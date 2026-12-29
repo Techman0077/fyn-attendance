@@ -31,11 +31,11 @@ export default function Login({
   // Automatically clear stale network errors once the server recovers
   useEffect(() => {
     if (connStatus === 'ok') {
-      setErr((prev) => (/unavailable|reach|internet|taking longer/i.test(prev) ? '' : prev));
+      setErr((prev) => (/unavailable|unable to connect|reach|internet|taking longer|cors/i.test(prev) ? '' : prev));
     }
   }, [connStatus]);
 
-  const isConnecting = !previewMode && (connStatus === 'waking' || connStatus === 'checking');
+  const isChecking = !previewMode && (connStatus === 'waking' || connStatus === 'checking');
   const isDisconnected = !previewMode && (connStatus === 'offline' || connStatus === 'network_offline');
 
   const cfg = { ...DEFAULT_LOGIN_CONFIG, ...loginConfig };
@@ -57,7 +57,7 @@ export default function Login({
 
   const submit = async (e) => {
     e.preventDefault();
-    if (previewMode || submitLockRef.current || isConnecting) return;
+    if (previewMode || submitLockRef.current) return;
     if (!u.trim() || !p) {
       setErr('Enter your username and password.');
       return;
@@ -70,36 +70,57 @@ export default function Login({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    // Hard 15s cap so login never gets stuck in a loading state
+    let requestTimedOut = false;
+    const timeoutGuard = setTimeout(() => {
+      requestTimedOut = true;
+      if (!controller.signal.aborted) {
+        controller.abort();
+      }
+    }, 15000);
+
     const slowTimer = setTimeout(() => {
       setWakingMsg('Connecting to server... Please wait.');
     }, 2500);
     try {
       const access = await signInWithUsername(u, p, { signal: controller.signal });
       clearTimeout(slowTimer);
+      clearTimeout(timeoutGuard);
       setWakingMsg('');
       onLoginSuccess?.(access);
     } catch (error) {
       clearTimeout(slowTimer);
+      clearTimeout(timeoutGuard);
       setWakingMsg('');
-      if (error?.abortedByCaller) return;
+      if (error?.abortedByCaller) {
+        if (requestTimedOut) {
+          setErr('Unable to connect to server. Please try again.');
+        }
+        return;
+      }
       if (error?.kind === 'auth') {
         setErr(error?.message || 'Invalid username or password.');
       } else if (error?.kind === 'offline') {
         setErr('No internet connection detected. Please check your network and try again.');
+      } else if (error?.kind === 'cors') {
+        setErr('Request blocked by CORS policy. Please verify allowed origins on the backend.');
+      } else if (error?.kind === 'server_error') {
+        setErr(error?.message || 'Server error occurred. Please try again shortly.');
       } else if (error?.isNetworkError || error?.kind === 'server_down') {
-        const health = await checkBackendHealth({ signal: controller.signal });
-        if (health.aborted) return;
-        if (health.ok) {
-          setErr('Server is now ready. Please click Sign in again.');
+        // Quick secondary check to distinguish CORS block vs genuinely unavailable backend
+        const health = await checkBackendHealth({ signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined }).catch(() => ({ ok: false }));
+        if (health?.ok) {
+          setErr('Server is reachable, but the login request could not complete. Please verify CORS settings or try again.');
         } else {
-          setErr(error?.message || 'Server is temporarily unavailable. Please try again in a few seconds.');
-          onRetryConnection?.();
+          setErr('Unable to connect to server. Please try again.');
         }
       } else {
         setErr(error?.message || 'Sign-in failed. Please verify your username and password.');
       }
     } finally {
       clearTimeout(slowTimer);
+      clearTimeout(timeoutGuard);
+      setWakingMsg('');
       submitLockRef.current = false;
       setBusy(false);
     }
@@ -166,14 +187,14 @@ export default function Login({
             </div>
           </label>
 
-          {isConnecting && !err && !wakingMsg && (
+          {isChecking && !err && !wakingMsg && (
             <div className="info-banner" style={{ margin: 0 }}>
-              Connecting to server... Please wait.
+              Checking server connection...
             </div>
           )}
           {connStatus === 'network_offline' && !err && !wakingMsg && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <span>No internet connection detected. Waiting to reconnect automatically...</span>
+              <span>No internet connection detected. Please check your network and try again.</span>
               {onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry
@@ -183,10 +204,10 @@ export default function Login({
           )}
           {connStatus === 'offline' && !err && !wakingMsg && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <span>Server is temporarily unavailable. Please try again shortly.</span>
+              <span>Unable to connect to server. Please try again.</span>
               {onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
-                  Retry Connection
+                  Retry
                 </button>
               )}
             </div>
@@ -195,7 +216,7 @@ export default function Login({
           {err && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <span>{err}</span>
-              {isDisconnected && onRetryConnection && (
+              {(isDisconnected || /unable to connect|internet|cors/i.test(err)) && onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry
                 </button>
@@ -206,10 +227,10 @@ export default function Login({
           <button
             className="primary"
             type="submit"
-            disabled={busy || isConnecting}
+            disabled={busy}
             style={{ background: effectiveBtnColor, borderColor: effectiveBtnColor }}
           >
-            {busy ? 'Signing in...' : isConnecting ? 'Connecting...' : 'Sign in'}
+            {busy ? 'Signing in...' : 'Sign in'}
           </button>
 
           <small className="muted">

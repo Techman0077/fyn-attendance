@@ -85,28 +85,34 @@ function classifyNetworkError(error, timedOut) {
   if (isBrowserOffline()) {
     return {
       kind: 'offline',
-      message: 'No internet connection detected. Please check your network — we will reconnect automatically when you are back online.',
+      message: 'No internet connection detected. Please check your network and try again.',
     };
   }
   if (timedOut) {
     return {
       kind: 'server_down',
-      message: 'Server is taking longer than usual to wake up. Please wait a moment or click Retry.',
+      message: 'Unable to connect to server. Please try again.',
     };
   }
   const msg = String(error?.message || '');
+  if (/cors|cross-origin|blocked by cors/i.test(msg)) {
+    return {
+      kind: 'cors',
+      message: 'Request blocked by CORS policy. Please verify allowed origins on the backend.',
+    };
+  }
   if (
     error?.name === 'TypeError' ||
     /failed to fetch|networkerror|load failed|fetch failed/i.test(msg)
   ) {
     return {
       kind: 'server_down',
-      message: 'Unable to reach the backend server right now. It may be waking up — please wait a moment or click Retry.',
+      message: 'Unable to connect to server. Please try again.',
     };
   }
   return {
     kind: 'server_down',
-    message: msg || 'Network request failed. Please try again.',
+    message: msg || 'Unable to connect to server. Please try again.',
   };
 }
 
@@ -187,13 +193,23 @@ async function apiRequest(path, options = {}, meta = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const fallbackMsg = res.status >= 500
-      ? 'Server is temporarily unavailable. Please try again in a few seconds.'
-      : `Request failed (${res.status})`;
+    const isServerUnavailable = res.status === 502 || res.status === 503 || res.status === 504;
+    const fallbackMsg = isServerUnavailable
+      ? 'Unable to connect to server. Please try again.'
+      : res.status >= 500
+        ? 'Server error occurred. Please try again shortly.'
+        : `Request failed (${res.status})`;
     const err = new Error(data?.error || fallbackMsg);
     err.status = res.status;
     err.data = data;
-    err.kind = res.status === 401 || res.status === 403 ? 'auth' : (res.status >= 500 ? 'server_down' : 'validation');
+    err.kind =
+      res.status === 401 || res.status === 403
+        ? 'auth'
+        : isServerUnavailable
+          ? 'server_down'
+          : res.status >= 500
+            ? 'server_error'
+            : 'validation';
     throw err;
   }
   return data;
@@ -205,7 +221,7 @@ export async function checkBackendHealth(options = {}) {
       ok: false,
       isNetworkError: true,
       kind: 'offline',
-      error: 'No internet connection detected.',
+      error: 'No internet connection detected. Please check your network and try again.',
     };
   }
   try {
@@ -219,7 +235,8 @@ export async function checkBackendHealth(options = {}) {
     return {
       ok: healthy,
       status: res.status,
-      kind: healthy ? 'ok' : 'server_down',
+      kind: healthy ? 'ok' : (res.status >= 500 && res.status !== 502 && res.status !== 503 && res.status !== 504 ? 'server_error' : 'server_down'),
+      error: healthy ? '' : (data?.error || 'Unable to connect to server. Please try again.'),
       ...data,
     };
   } catch (err) {
@@ -228,7 +245,7 @@ export async function checkBackendHealth(options = {}) {
       ok: false,
       isNetworkError: Boolean(err?.isNetworkError),
       kind: err?.kind || 'server_down',
-      error: err?.message || 'Backend unavailable',
+      error: err?.message || 'Unable to connect to server. Please try again.',
     };
   }
 }
@@ -241,7 +258,7 @@ export async function fetchPublicBootstrap(options = {}) {
     const data = await apiRequest(
       API_ENDPOINTS.bootstrap,
       {},
-      { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1, signal: options.signal }
+      { skipAuth: true, timeoutMs: API_TIMEOUT_MS, retries: 0, signal: options.signal }
     );
     return {
       ok: true,

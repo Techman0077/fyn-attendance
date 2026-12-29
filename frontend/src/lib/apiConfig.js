@@ -2,13 +2,14 @@
 // Automatically selects Production (Render) or Development (localhost:4000).
 
 export const PRODUCTION_API_URL = 'https://fynsea-attendance.onrender.com';
-export const DEVELOPMENT_API_URL = 'http://localhost:4000';
+// Only reference localhost in local development so production bundles contain no localhost URL
+export const DEVELOPMENT_API_URL = import.meta.env.DEV ? 'http://localhost:4000' : PRODUCTION_API_URL;
 
-export const API_TIMEOUT_MS = 25000;
-export const AUTH_TIMEOUT_MS = 60000;
-export const HEALTH_TIMEOUT_MS = 25000;
-// Exponential backoff delays (max 5 retries ≈ 62s total window for full Render cold start)
-export const HEALTH_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 32000];
+export const API_TIMEOUT_MS = 15000;
+export const AUTH_TIMEOUT_MS = 15000;
+export const HEALTH_TIMEOUT_MS = 15000;
+// Background recovery retry delays (only used after failure, never blocks the Sign In button)
+export const HEALTH_RETRY_DELAYS_MS = [];
 
 function isLocalhostUrl(url) {
   return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(String(url || '').trim());

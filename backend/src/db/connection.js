@@ -39,7 +39,7 @@ export function isDatabaseConnected() {
 export async function pingDatabase() {
   if (!database) return false;
   try {
-    await database.command({ ping: 1 });
+    await database.command({ ping: 1 }, { maxTimeMS: 5000 });
     return true;
   } catch {
     return false;
