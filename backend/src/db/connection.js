@@ -56,6 +56,8 @@ async function ensureIndexes(db) {
       { key: { id: 1 }, unique: true },
       { key: { username: 1 }, unique: true },
       { key: { status: 1 } },
+      { key: { owner_admin_id: 1, status: 1 } },
+      { key: { created_by: 1 } },
     ]),
     db.collection('roles').createIndexes([
       { key: { id: 1 }, unique: true },
@@ -90,6 +92,8 @@ async function ensureIndexes(db) {
       { key: { id: 1 }, unique: true },
       { key: { code: 1 }, unique: true },
       { key: { created_at: 1 } },
+      { key: { employment_status: 1, owner_admin_id: 1 } },
+      { key: { owner_admin_id: 1 } },
     ]),
     db.collection('attendance').createIndexes([
       { key: { id: 1 }, unique: true },
@@ -134,6 +138,8 @@ export async function initDatabase() {
       socketTimeoutMS: 45000,
       heartbeatFrequencyMS: 10000,
       maxPoolSize: 10,
+      minPoolSize: 2,
+      maxIdleTimeMS: 60000,
       retryWrites: true,
       retryReads: true,
     });

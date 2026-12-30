@@ -5,6 +5,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { uid } from '../utils/crypto.js';
 import { isImageDataUrl, isTemporaryBlobUrl, storeImageFromDataUrl } from '../utils/mediaStorage.js';
+import { invalidateBootstrapCache } from './auth.js';
 
 const router = Router();
 
@@ -31,6 +32,49 @@ async function persistMediaValue(value, folder = 'branding') {
     return saved.url;
   }
   return str;
+}
+
+// One-time non-destructive startup migration: moves legacy inline base64 images out of app_settings
+// into permanent media_assets (/api/media/:id) so /api/auth/bootstrap drops from ~173 KB to ~1.5 KB.
+export async function migrateInlineSettingsImages() {
+  try {
+    const cur = await col('app_settings').findOne({ id: 'global' }, { projection: { _id: 0 } });
+    if (!cur) return;
+
+    const updates = {};
+    const curBranding = parseJsonField(cur.branding, {});
+    const nextBranding = { ...curBranding };
+    let brandingChanged = false;
+    for (const field of ['companyLogo', 'loginLogo', 'favicon']) {
+      if (isImageDataUrl(curBranding[field])) {
+        const saved = await storeImageFromDataUrl(curBranding[field], { folder: 'branding' });
+        nextBranding[field] = saved.url;
+        brandingChanged = true;
+      }
+    }
+    if (brandingChanged) updates.branding = nextBranding;
+
+    const curLogin = parseJsonField(cur.login_config, {});
+    const nextLogin = { ...curLogin };
+    let loginChanged = false;
+    for (const field of ['logo', 'backgroundImage']) {
+      if (isImageDataUrl(curLogin[field])) {
+        const saved = await storeImageFromDataUrl(curLogin[field], { folder: 'branding' });
+        nextLogin[field] = saved.url;
+        loginChanged = true;
+      }
+    }
+    if (loginChanged) updates.login_config = nextLogin;
+
+    if (Object.keys(updates).length > 0) {
+      updates.updated_at = nowSqlDateTime();
+      await col('app_settings').updateOne({ id: 'global' }, { $set: updates });
+      invalidateBootstrapCache();
+      console.log(`[Settings] Migrated inline base64 images (${Object.keys(updates).filter((k) => k !== 'updated_at').join(', ')}) to permanent media storage.`);
+    }
+  } catch (err) {
+    console.warn('[Settings] Inline image migration skipped:', err?.message || err);
+  }
 }
 
 const mapSettings = (s) => ({
@@ -126,6 +170,7 @@ router.put(
     }
 
     await col('app_settings').updateOne({ id: 'global' }, { $set: updateFields });
+    invalidateBootstrapCache();
     const updated = await col('app_settings').findOne({ id: 'global' }, { projection: { _id: 0 } });
 
     await logActivity({
@@ -200,6 +245,7 @@ router.put(
     );
 
     const updated = await col('themes').findOne({ id: req.params.id }, { projection: { _id: 0 } });
+    invalidateBootstrapCache();
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
@@ -223,6 +269,7 @@ router.delete(
     }
 
     await col('themes').deleteOne({ id: req.params.id });
+    invalidateBootstrapCache();
     await logActivity({
       userId: req.user.id,
       username: req.user.username,

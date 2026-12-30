@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { col, escapeRegex, nowSqlDateTime } from '../db/connection.js';
-import { requireAnyPerm, requireAuth, requirePerm, requireSuperAdmin } from '../middleware/auth.js';
+import { requireAnyPerm, requireAuth, requirePerm, requireSuperAdmin, invalidateRbacCache } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
 import { uid } from '../utils/crypto.js';
@@ -70,6 +70,7 @@ router.post(
       updated_at: now,
     };
     await col('roles').insertOne(doc);
+    invalidateRbacCache();
 
     await logActivity({
       userId: req.user.id,
@@ -101,6 +102,7 @@ router.put(
       { id: role.id },
       { $set: { name, description, updated_at: nowSqlDateTime() } }
     );
+    invalidateRbacCache();
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
@@ -130,6 +132,7 @@ router.delete(
 
     await col('roles').deleteOne({ id: role.id });
     await col('role_permissions').deleteMany({ role_id: role.id });
+    invalidateRbacCache();
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
@@ -165,6 +168,7 @@ router.put(
         permissionIds.map((pid) => ({ role_id: role.id, permission_id: pid }))
       );
     }
+    invalidateRbacCache();
 
     await logActivity({
       userId: req.user.id,

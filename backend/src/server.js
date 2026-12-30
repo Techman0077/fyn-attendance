@@ -5,7 +5,7 @@ import { closeDatabase, ensureDbConnection, initDatabase, isDatabaseConnected, p
 import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
-import settingsRoutes from './routes/settings.js';
+import settingsRoutes, { migrateInlineSettingsImages } from './routes/settings.js';
 import rolesRoutes from './routes/roles.js';
 import usersRoutes from './routes/users.js';
 import logsRoutes from './routes/logs.js';
@@ -160,6 +160,7 @@ async function start() {
 
   await initDatabaseWithRetry();
   await initSuperAdminFromEnv();
+  await migrateInlineSettingsImages();
 
   const server = app.listen(CONFIG.port, '0.0.0.0', () => {
     console.log(`[Server] Listening on http://0.0.0.0:${CONFIG.port}`);

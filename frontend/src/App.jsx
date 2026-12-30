@@ -55,7 +55,7 @@ function readHashRoute() {
 
 export default function App() {
   const qrToken = useMemo(readQrTokenParam, []);
-  const [booting, setBooting] = useState(true);
+  const [booting, setBooting] = useState(() => Boolean(getAuthToken()));
   const [access, setAccess] = useState(null);
   const [authError, setAuthError] = useState('');
 
@@ -88,6 +88,7 @@ export default function App() {
   const [connStatus, setConnStatus] = useState('checking'); // 'checking' | 'ok' | 'waking' | 'offline' | 'network_offline'
   const wakeActiveRef = useRef(false);
   const wakeAbortRef = useRef(null);
+  const workspaceLoadRef = useRef(null);
   const mountedRef = useRef(true);
   const accessRef = useRef(null);
 
@@ -104,60 +105,80 @@ export default function App() {
   }, []);
 
   const loadAuthenticatedWorkspace = useCallback(async (knownAccess = null) => {
-    try {
-      const myAccess = knownAccess || (await fetchMyAccess());
-      if (!myAccess?.profile || myAccess.profile.status !== 'active') {
-        setAuthToken('');
-        setAccess(null);
-        setAuthError('Your account is inactive or no longer exists. Contact the Super Admin.');
-        return { ok: false, kind: 'auth' };
-      }
-      setAccess(myAccess);
-      setAuthError('');
-      setConnStatus('ok');
+    // Deduplicate concurrent workspace loads triggered by login + health recovery
+    if (workspaceLoadRef.current) return workspaceLoadRef.current;
 
-      const [{ settings: loadedSettings, themes: loadedThemes }, emps, atts, hols] = await Promise.all([
-        fetchAppSettingsAndThemes(),
-        fetchEmployees().catch(() => []),
-        fetchAttendance().catch(() => []),
-        fetchHolidays().catch(() => []),
-      ]);
-      setSettings(loadedSettings);
-      setThemes(loadedThemes);
-      setEmployees(emps);
-      setAttendance(atts);
-      setHolidays(hols);
-      // Keep bootstrap snapshot synced so logout immediately reflects the latest theme/logo
-      const nextTheme = loadedSettings.active_theme_id
-        ? loadedThemes.find((t) => t.id === loadedSettings.active_theme_id) || null
-        : null;
-      setPublicBootstrap({
-        ok: true,
-        error: '',
-        branding: loadedSettings.branding,
-        colors: loadedSettings.colors,
-        login_config: loadedSettings.login_config,
-        active_theme_id: loadedSettings.active_theme_id,
-        active_theme: nextTheme,
-      });
-      return { ok: true };
-    } catch (error) {
-      if (error?.status === 401 || error?.status === 403) {
-        // Real auth failure: clear session cleanly
-        setAuthToken('');
-        setAccess(null);
-        setAuthError(error?.message || 'Session expired. Please sign in again.');
-        return { ok: false, kind: 'auth' };
+    const promise = (async () => {
+      try {
+        const myAccess = knownAccess || (await fetchMyAccess());
+        if (!myAccess?.profile || myAccess.profile.status !== 'active') {
+          setAuthToken('');
+          setAccess(null);
+          setAuthError('Your account is inactive or no longer exists. Contact the Super Admin.');
+          return { ok: false, kind: 'auth' };
+        }
+        setAccess(myAccess);
+        setAuthError('');
+        setConnStatus('ok');
+
+        // Progressive non-blocking load: update each dashboard section as soon as its API resolves
+        const settingsTask = fetchAppSettingsAndThemes()
+          .then(({ settings: loadedSettings, themes: loadedThemes }) => {
+            if (!mountedRef.current) return;
+            setSettings(loadedSettings);
+            setThemes(loadedThemes);
+            const nextTheme = loadedSettings.active_theme_id
+              ? loadedThemes.find((t) => t.id === loadedSettings.active_theme_id) || null
+              : null;
+            setPublicBootstrap({
+              ok: true,
+              error: '',
+              branding: loadedSettings.branding,
+              colors: loadedSettings.colors,
+              login_config: loadedSettings.login_config,
+              active_theme_id: loadedSettings.active_theme_id,
+              active_theme: nextTheme,
+            });
+          })
+          .catch(() => {});
+
+        const empTask = fetchEmployees()
+          .then((emps) => { if (mountedRef.current) setEmployees(emps); })
+          .catch(() => {});
+
+        const attTask = fetchAttendance()
+          .then((atts) => { if (mountedRef.current) setAttendance(atts); })
+          .catch(() => {});
+
+        const holTask = fetchHolidays()
+          .then((hols) => { if (mountedRef.current) setHolidays(hols); })
+          .catch(() => {});
+
+        await Promise.allSettled([settingsTask, empTask, attTask, holTask]);
+        return { ok: true };
+      } catch (error) {
+        if (error?.status === 401 || error?.status === 403) {
+          // Real auth failure: clear session cleanly
+          setAuthToken('');
+          setAccess(null);
+          setAuthError(error?.message || 'Session expired. Please sign in again.');
+          return { ok: false, kind: 'auth' };
+        }
+        // Temporary connection/server issue: NEVER wipe the user's JWT token or force logout!
+        if (error?.kind === 'offline') {
+          setConnStatus('network_offline');
+        } else {
+          setConnStatus('offline');
+        }
+        setAuthError('');
+        return { ok: false, kind: error?.kind || 'server_down' };
+      } finally {
+        workspaceLoadRef.current = null;
       }
-      // Temporary connection/server issue: NEVER wipe the user's JWT token or force logout!
-      if (error?.kind === 'offline') {
-        setConnStatus('network_offline');
-      } else {
-        setConnStatus('waking');
-      }
-      setAuthError('');
-      return { ok: false, kind: error?.kind || 'server_down' };
-    }
+    })();
+
+    workspaceLoadRef.current = promise;
+    return promise;
   }, []);
 
   const runHealthCheck = useCallback(async () => {
@@ -248,27 +269,16 @@ export default function App() {
         return;
       }
 
-      // With saved session, verify server health first (max 15s) before loading workspace
-      const health = await checkBackendHealth({ signal: controller.signal });
-      if (!active || health.aborted) return;
-
-      if (!health.ok) {
-        setBooting(false);
-        setConnStatus(health.kind === 'offline' ? 'network_offline' : 'offline');
-        return;
-      }
-
-      setConnStatus('ok');
-      const [pub, ws] = await Promise.all([
-        fetchPublicBootstrap({ signal: controller.signal }),
-        loadAuthenticatedWorkspace(),
-      ]);
+      // With saved session, skip duplicate public bootstrap fetch and load workspace directly
+      const ws = await loadAuthenticatedWorkspace();
       if (!active) return;
-      if (pub && pub.ok) {
-        setPublicBootstrap(pub);
-      }
-      if (!ws.ok && ws.kind !== 'auth') {
-        setConnStatus(ws.kind === 'offline' ? 'network_offline' : 'offline');
+      if (!ws.ok) {
+        if (ws.kind === 'auth') {
+          const pub = await fetchPublicBootstrap({ signal: controller.signal });
+          if (active && pub.ok) setPublicBootstrap(pub);
+        } else {
+          setConnStatus(ws.kind === 'offline' ? 'network_offline' : 'offline');
+        }
       }
       setBooting(false);
     }
