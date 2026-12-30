@@ -133,8 +133,8 @@ export async function initDatabase() {
 
   connectPromise = (async () => {
     const nextClient = new MongoClient(CONFIG.mongoUri, {
-      serverSelectionTimeoutMS: 30000,
-      connectTimeoutMS: 20000,
+      serverSelectionTimeoutMS: 20000,
+      connectTimeoutMS: 15000,
       socketTimeoutMS: 45000,
       heartbeatFrequencyMS: 10000,
       maxPoolSize: 10,
@@ -142,6 +142,7 @@ export async function initDatabase() {
       maxIdleTimeMS: 60000,
       retryWrites: true,
       retryReads: true,
+      appName: 'fynsea-attendance-backend',
     });
 
     nextClient.on('error', (err) => {
@@ -187,6 +188,16 @@ export async function initDatabase() {
 export async function ensureDbConnection() {
   if (database) return database;
   return initDatabase();
+}
+
+export function resetDatabaseConnection(reason = 'transient error') {
+  const stale = client;
+  client = null;
+  database = null;
+  if (stale) {
+    console.warn(`[DB] Resetting MongoDB client pool (${reason}).`);
+    stale.close().catch(() => {});
+  }
 }
 
 export async function closeDatabase() {

@@ -6,10 +6,11 @@ export const PRODUCTION_API_URL = 'https://fynsea-attendance.onrender.com';
 export const DEVELOPMENT_API_URL = import.meta.env.DEV ? 'http://localhost:4000' : PRODUCTION_API_URL;
 
 export const API_TIMEOUT_MS = 15000;
-export const AUTH_TIMEOUT_MS = 15000;
-export const HEALTH_TIMEOUT_MS = 15000;
-// Background recovery retry delays (only used after failure, never blocks the Sign In button)
-export const HEALTH_RETRY_DELAYS_MS = [];
+export const AUTH_TIMEOUT_MS = 20000;
+export const HEALTH_TIMEOUT_MS = 10000;
+// Exponential backoff delays for non-blocking background auto-recovery
+export const HEALTH_RETRY_DELAYS_MS = [1500, 3000, 6000, 12000, 20000];
+export const API_RETRY_DELAYS_MS = [800, 2000];
 
 function isLocalhostUrl(url) {
   return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(String(url || '').trim());

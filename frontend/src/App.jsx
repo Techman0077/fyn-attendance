@@ -13,8 +13,9 @@ import {
   uploadImageAsset,
   resolveAssetUrl,
   signOutUser,
+  subscribeConnectionStatus,
 } from './lib/api.js';
-import { HEALTH_TIMEOUT_MS } from './lib/apiConfig.js';
+import { HEALTH_RETRY_DELAYS_MS } from './lib/apiConfig.js';
 import { hasPerm } from './lib/permissions.js';
 import {
   DEFAULT_BRANDING,
@@ -181,49 +182,56 @@ export default function App() {
     return promise;
   }, []);
 
-  const runHealthCheck = useCallback(async () => {
+  const runHealthCheck = useCallback(async ({ manual = false } = {}) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       wakeAbortRef.current?.abort();
       setConnStatus('network_offline');
       return;
     }
+    if (!manual && wakeActiveRef.current) return;
 
     // Cancel any previous check so manual Retry always runs immediately
     wakeAbortRef.current?.abort();
     const controller = new AbortController();
     wakeAbortRef.current = controller;
     wakeActiveRef.current = true;
-    setConnStatus('checking');
+    setConnStatus(manual ? 'checking' : 'waking');
 
-    // Hard safety cap matching HEALTH_TIMEOUT_MS so UI never stays stuck on "Connecting..."
-    const safetyTimer = setTimeout(() => {
-      if (mountedRef.current && !controller.signal.aborted) {
-        controller.abort();
-        setConnStatus('offline');
-      }
-    }, HEALTH_TIMEOUT_MS + 500);
-
+    const delays = manual ? [0] : [0, ...HEALTH_RETRY_DELAYS_MS];
     try {
-      const health = await checkBackendHealth({ signal: controller.signal });
-      if (!mountedRef.current || controller.signal.aborted || health.aborted) return;
-
-      if (health.ok) {
-        setConnStatus('ok');
-        const token = getAuthToken();
-        if (token && !accessRef.current) {
-          await loadAuthenticatedWorkspace();
-        } else if (!token) {
-          const fresh = await fetchPublicBootstrap({ signal: controller.signal });
-          if (mountedRef.current && fresh.ok) {
-            setPublicBootstrap(fresh);
-          }
+      for (let i = 0; i < delays.length; i++) {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        if (delays[i] > 0) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, delays[i]);
+            controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+          if (!mountedRef.current || controller.signal.aborted) return;
         }
-        return;
-      }
 
-      if (health.kind === 'offline') {
-        setConnStatus('network_offline');
-      } else {
+        const health = await checkBackendHealth({ signal: controller.signal });
+        if (!mountedRef.current || controller.signal.aborted || health.aborted) return;
+
+        if (health.ok) {
+          setConnStatus('ok');
+          const token = getAuthToken();
+          if (token && !accessRef.current) {
+            await loadAuthenticatedWorkspace();
+          } else if (!token) {
+            const fresh = await fetchPublicBootstrap({ signal: controller.signal });
+            if (mountedRef.current && fresh.ok) {
+              setPublicBootstrap(fresh);
+            }
+          }
+          return;
+        }
+
+        if (health.kind === 'offline') {
+          setConnStatus('network_offline');
+          return;
+        }
+      }
+      if (mountedRef.current && !controller.signal.aborted) {
         setConnStatus('offline');
       }
     } catch {
@@ -231,12 +239,30 @@ export default function App() {
         setConnStatus('offline');
       }
     } finally {
-      clearTimeout(safetyTimer);
       if (wakeAbortRef.current === controller) {
         wakeActiveRef.current = false;
       }
     }
   }, [loadAuthenticatedWorkspace]);
+
+  // Listen to global API connection events so normal-usage blips auto-recover without logging out or losing form state
+  useEffect(() => {
+    const unsubscribe = subscribeConnectionStatus((status) => {
+      if (!mountedRef.current) return;
+      if (status === 'ok') {
+        wakeAbortRef.current?.abort();
+        wakeActiveRef.current = false;
+        setConnStatus('ok');
+      } else if (status === 'network_offline') {
+        wakeAbortRef.current?.abort();
+        setConnStatus('network_offline');
+      } else if (status === 'reconnecting') {
+        setConnStatus((prev) => (prev === 'network_offline' ? prev : 'waking'));
+        runHealthCheck({ manual: false });
+      }
+    });
+    return unsubscribe;
+  }, [runHealthCheck]);
 
   // Automatic recovery when internet returns or tab goes offline
   useEffect(() => {
@@ -245,7 +271,7 @@ export default function App() {
       setConnStatus('network_offline');
     };
     const onOnline = () => {
-      runHealthCheck();
+      runHealthCheck({ manual: false });
     };
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
@@ -438,7 +464,7 @@ export default function App() {
           loginConfig={publicBootstrap.login_config}
           activeTheme={publicBootstrap.active_theme}
           connStatus={connStatus}
-          onRetryConnection={runHealthCheck}
+          onRetryConnection={() => runHealthCheck({ manual: true })}
           onLoginSuccess={async (loginAccess) => {
             setConnStatus('ok');
             await loadAuthenticatedWorkspace(loginAccess);
@@ -582,6 +608,19 @@ export default function App() {
           )}
           {connStatus === 'waking' && (
             <span className="tag leave">Reconnecting to server...</span>
+          )}
+          {connStatus === 'offline' && (
+            <span className="tag absent" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              Server unreachable
+              <button
+                type="button"
+                className="btn-sm"
+                style={{ padding: '2px 8px', fontSize: 11 }}
+                onClick={() => runHealthCheck({ manual: true })}
+              >
+                Retry
+              </button>
+            </span>
           )}
           {previewTheme && <span className="tag leave">Theme Preview Active</span>}
           <span className="user">

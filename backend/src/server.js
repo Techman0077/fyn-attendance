@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { CONFIG, isAllowedOrigin } from './config.js';
-import { closeDatabase, ensureDbConnection, initDatabase, isDatabaseConnected, pingDatabase } from './db/connection.js';
+import { closeDatabase, ensureDbConnection, initDatabase, isDatabaseConnected, pingDatabase, resetDatabaseConnection } from './db/connection.js';
 import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
@@ -51,6 +51,17 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '15mb' }));
 app.use('/uploads', express.static(CONFIG.uploadsDir));
+app.get('/favicon.ico', (req, res) => res.status(204).end());
+
+// Ultra-lightweight liveness probe (never touches MongoDB)
+app.get('/api/health/live', (req, res) => {
+  res.json({
+    ok: true,
+    server: 'running',
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
 
 app.get('/api/health', async (req, res) => {
   let dbConnected = false;
@@ -58,21 +69,24 @@ app.get('/api/health', async (req, res) => {
     dbConnected = await pingDatabase();
   }
   if (!dbConnected) {
-    // Non-blocking quick reconnect attempt on health probe
-    try {
-      await ensureDbConnection();
-      dbConnected = await pingDatabase();
-    } catch (err) {
-      console.error('[Health] MongoDB reconnect failed:', err?.message || err);
-      dbConnected = false;
-    }
+    // Trigger reconnect without hanging health probe beyond 3s
+    const reconnectTask = ensureDbConnection()
+      .then(() => pingDatabase())
+      .catch((err) => {
+        console.error('[Health] MongoDB reconnect failed:', err?.message || err);
+        return false;
+      });
+    dbConnected = await Promise.race([
+      reconnectTask,
+      new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
+    ]);
   }
   res.status(dbConnected ? 200 : 503).json({
     success: dbConnected,
     ok: dbConnected,
     server: 'running',
-    status: dbConnected ? 'healthy' : 'degraded',
-    database: dbConnected ? 'connected' : 'disconnected',
+    status: dbConnected ? 'healthy' : 'reconnecting',
+    database: dbConnected ? 'connected' : 'reconnecting',
     db_connected: dbConnected,
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
@@ -116,11 +130,12 @@ app.use((req, res) => {
 app.use((err, req, res, next) => {
   ensureCorsHeaders(req, res);
   const msg = String(err?.message || 'Internal server error');
-  const isMongoTransient = /MongoNetwork|MongoServerSelection|MongoNotConnected|topology was destroyed/i.test(
+  const isMongoTransient = /MongoNetwork|MongoServerSelection|MongoNotConnected|MongoPoolCleared|ReplicaSetNoPrimary|topology was destroyed|ECONNRESET|ETIMEDOUT|socket hang up|HandshakeError|SSL routines/i.test(
     `${err?.name || ''} ${msg}`
   );
   console.error('[API Error]', msg);
   if (isMongoTransient) {
+    resetDatabaseConnection(err?.name || 'transient MongoDB error');
     return res.status(503).json({
       error: 'Database is temporarily reconnecting. Please try again in a few seconds.',
       code: 'DB_RECONNECTING',
@@ -168,6 +183,11 @@ async function start() {
     console.log(`[Storage] Persistent media storage: ${getMediaStorageMode()}`);
     console.log('[Health] Ready at GET /api/health');
   });
+
+  // Prevent Node's default 5s keepAliveTimeout from dropping sockets while Render/Cloudflare proxy reuses them
+  server.keepAliveTimeout = 120000;
+  server.headersTimeout = 125000;
+  server.requestTimeout = 60000;
 
   const shutdown = async (signal) => {
     console.log(`[Shutdown] Received ${signal}, closing server and MongoDB...`);

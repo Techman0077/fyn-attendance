@@ -31,7 +31,7 @@ export default function Login({
   // Automatically clear stale network errors once the server recovers
   useEffect(() => {
     if (connStatus === 'ok') {
-      setErr((prev) => (/unavailable|unable to connect|reach|internet|taking longer|cors/i.test(prev) ? '' : prev));
+      setErr((prev) => (/unavailable|unable to connect|reach|internet|taking longer|too long|restarting|reconnecting|cors|timeout/i.test(prev) ? '' : prev));
     }
   }, [connStatus]);
 
@@ -70,14 +70,14 @@ export default function Login({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Hard 15s cap so login never gets stuck in a loading state
+    // Hard 26s cap matching AUTH_TIMEOUT_MS + single retry on transient proxy blip
     let requestTimedOut = false;
     const timeoutGuard = setTimeout(() => {
       requestTimedOut = true;
       if (!controller.signal.aborted) {
         controller.abort();
       }
-    }, 15000);
+    }, 26000);
 
     const slowTimer = setTimeout(() => {
       setWakingMsg('Connecting to server... Please wait.');
@@ -94,25 +94,30 @@ export default function Login({
       setWakingMsg('');
       if (error?.abortedByCaller) {
         if (requestTimedOut) {
-          setErr('Unable to connect to server. Please try again.');
+          setErr('The server took too long to respond (timeout). Please wait a moment and try again.');
         }
         return;
       }
       if (error?.kind === 'auth') {
         setErr(error?.message || 'Invalid username or password.');
       } else if (error?.kind === 'offline') {
-        setErr('No internet connection detected. Please check your network and try again.');
+        setErr('No internet connection. Please check your Wi-Fi or mobile data.');
+      } else if (error?.kind === 'timeout') {
+        setErr('The server took too long to respond (timeout). Please wait a moment and try again.');
+      } else if (error?.kind === 'db_reconnecting') {
+        setErr('Database is briefly reconnecting. Please try again in a few seconds.');
+      } else if (error?.kind === 'proxy_waking') {
+        setErr('Server is restarting or waking up. Please wait a moment and try again.');
       } else if (error?.kind === 'cors') {
-        setErr('Request blocked by CORS policy. Please verify allowed origins on the backend.');
+        setErr('Request blocked by browser CORS policy. Please verify allowed origins on the backend.');
       } else if (error?.kind === 'server_error') {
-        setErr(error?.message || 'Server error occurred. Please try again shortly.');
+        setErr(error?.message || 'Server encountered an unexpected error. Please try again shortly.');
       } else if (error?.isNetworkError || error?.kind === 'server_down') {
-        // Quick secondary check to distinguish CORS block vs genuinely unavailable backend
         const health = await checkBackendHealth({ signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined }).catch(() => ({ ok: false }));
         if (health?.ok) {
-          setErr('Server is reachable, but the login request could not complete. Please verify CORS settings or try again.');
+          setErr('Server is reachable, but the login request was blocked or interrupted. Please verify CORS settings or try again.');
         } else {
-          setErr('Unable to connect to server. Please try again.');
+          setErr(health?.error || 'Server is restarting or temporarily unreachable. Please try again in a moment.');
         }
       } else {
         setErr(error?.message || 'Sign-in failed. Please verify your username and password.');
@@ -189,12 +194,12 @@ export default function Login({
 
           {isChecking && !err && !wakingMsg && (
             <div className="info-banner" style={{ margin: 0 }}>
-              Checking server connection...
+              {connStatus === 'waking' ? 'Reconnecting to server... Please wait.' : 'Checking server connection...'}
             </div>
           )}
           {connStatus === 'network_offline' && !err && !wakingMsg && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <span>No internet connection detected. Please check your network and try again.</span>
+              <span>No internet connection. Please check your Wi-Fi or mobile data.</span>
               {onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry
@@ -204,7 +209,7 @@ export default function Login({
           )}
           {connStatus === 'offline' && !err && !wakingMsg && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <span>Unable to connect to server. Please try again.</span>
+              <span>Server is temporarily unreachable. Please try again in a moment.</span>
               {onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry
@@ -216,7 +221,7 @@ export default function Login({
           {err && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <span>{err}</span>
-              {(isDisconnected || /unable to connect|internet|cors/i.test(err)) && onRetryConnection && (
+              {(isDisconnected || /unavailable|unable to connect|restarting|reconnecting|timeout|internet|cors/i.test(err)) && onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry
                 </button>

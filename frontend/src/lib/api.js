@@ -1,6 +1,7 @@
 import {
   API_BASE_URL,
   API_ENDPOINTS,
+  API_RETRY_DELAYS_MS,
   API_TIMEOUT_MS,
   AUTH_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
@@ -73,6 +74,26 @@ export function resolveLoginConfigUrls(loginConfig = {}) {
   };
 }
 
+// Global connection event bus so App.jsx reacts automatically to transient errors during normal usage
+const connectionListeners = new Set();
+const inflightGetRequests = new Map();
+
+export function subscribeConnectionStatus(listener) {
+  if (typeof listener !== 'function') return () => {};
+  connectionListeners.add(listener);
+  return () => connectionListeners.delete(listener);
+}
+
+function emitConnectionStatus(status) {
+  connectionListeners.forEach((fn) => {
+    try {
+      fn(status);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
 function isRetryableStatus(status) {
   return status === 502 || status === 503 || status === 504;
 }
@@ -81,24 +102,44 @@ function isBrowserOffline() {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+function retryDelayWithJitter(attempt) {
+  const base = API_RETRY_DELAYS_MS[attempt] ?? Math.min(800 * Math.pow(2, attempt), 4000);
+  return base + Math.floor(Math.random() * 250);
+}
+
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(createAbortError());
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function classifyNetworkError(error, timedOut) {
   if (isBrowserOffline()) {
     return {
       kind: 'offline',
-      message: 'No internet connection detected. Please check your network and try again.',
+      message: 'No internet connection. Please check your Wi-Fi or mobile data.',
     };
   }
   if (timedOut) {
     return {
-      kind: 'server_down',
-      message: 'Unable to connect to server. Please try again.',
+      kind: 'timeout',
+      message: 'The server took too long to respond (timeout). Please wait a moment and try again.',
     };
   }
   const msg = String(error?.message || '');
   if (/cors|cross-origin|blocked by cors/i.test(msg)) {
     return {
       kind: 'cors',
-      message: 'Request blocked by CORS policy. Please verify allowed origins on the backend.',
+      message: 'Request blocked by browser CORS policy. Please verify allowed origins on the backend.',
     };
   }
   if (
@@ -107,12 +148,12 @@ function classifyNetworkError(error, timedOut) {
   ) {
     return {
       kind: 'server_down',
-      message: 'Unable to connect to server. Please try again.',
+      message: 'Server is restarting or temporarily unreachable. Reconnecting automatically...',
     };
   }
   return {
     kind: 'server_down',
-    message: msg || 'Unable to connect to server. Please try again.',
+    message: msg || 'Connection error occurred. Please try again.',
   };
 }
 
@@ -123,7 +164,11 @@ function createAbortError() {
   return e;
 }
 
-async function fetchWithTimeout(url, options = {}, { timeoutMs = API_TIMEOUT_MS, retries = 1, signal } = {}) {
+async function fetchWithTimeout(
+  url,
+  options = {},
+  { timeoutMs = API_TIMEOUT_MS, retries = 0, signal, retryOnDbReconnectingOnly = false, isHealthProbe = false } = {}
+) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (signal?.aborted) throw createAbortError();
@@ -140,23 +185,43 @@ async function fetchWithTimeout(url, options = {}, { timeoutMs = API_TIMEOUT_MS,
       const res = await fetch(url, { ...options, signal: controller.signal });
       clearTimeout(timer);
       signal?.removeEventListener('abort', onExternalAbort);
-      if (isRetryableStatus(res.status) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt)));
+
+      if (isRetryableStatus(res.status) && attempt < retries && !isBrowserOffline()) {
+        if (retryOnDbReconnectingOnly) {
+          // For non-idempotent writes, only retry when backend explicitly returned DB_RECONNECTING before running handler
+          const peek = await res.clone().json().catch(() => ({}));
+          if (peek?.code !== 'DB_RECONNECTING') {
+            return res;
+          }
+        }
+        if (!isHealthProbe) emitConnectionStatus('reconnecting');
+        await sleepAbortable(retryDelayWithJitter(attempt), signal);
         continue;
+      }
+
+      if (!isHealthProbe && res.status < 500) {
+        emitConnectionStatus('ok');
+      } else if (!isHealthProbe && isRetryableStatus(res.status)) {
+        emitConnectionStatus('reconnecting');
       }
       return res;
     } catch (err) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onExternalAbort);
-      if (signal?.aborted && !timedOut) {
+      if (err?.abortedByCaller || (signal?.aborted && !timedOut)) {
         throw createAbortError();
       }
       lastErr = err;
-      if (attempt < retries && !timedOut && !isBrowserOffline()) {
-        await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt)));
+      const canRetryError = !retryOnDbReconnectingOnly && !timedOut && attempt < retries && !isBrowserOffline();
+      if (canRetryError) {
+        if (!isHealthProbe) emitConnectionStatus('reconnecting');
+        await sleepAbortable(retryDelayWithJitter(attempt), signal);
         continue;
       }
       const { kind, message } = classifyNetworkError(err, timedOut);
+      if (!isHealthProbe) {
+        emitConnectionStatus(kind === 'offline' ? 'network_offline' : 'reconnecting');
+      }
       const wrapped = new Error(message);
       wrapped.isNetworkError = true;
       wrapped.kind = kind;
@@ -168,51 +233,86 @@ async function fetchWithTimeout(url, options = {}, { timeoutMs = API_TIMEOUT_MS,
 }
 
 async function apiRequest(path, options = {}, meta = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const url = `${API_BASE}${path}`;
   const token = getAuthToken();
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {}),
-  };
-  if (token && !meta.skipAuth) {
-    headers.Authorization = `Bearer ${token}`;
+
+  // Deduplicate identical concurrent GET requests (unless caller passes a custom AbortSignal)
+  const dedupeKey = isGet && !meta.signal ? `${meta.skipAuth ? 'pub' : token.slice(-12)}::${url}` : '';
+  if (dedupeKey && inflightGetRequests.has(dedupeKey)) {
+    return inflightGetRequests.get(dedupeKey);
   }
 
-  // App authenticates via Bearer JWT headers (no cookies required)
-  const res = await fetchWithTimeout(
-    `${API_BASE}${path}`,
-    {
-      ...options,
-      headers,
-    },
-    {
-      timeoutMs: meta.timeoutMs || API_TIMEOUT_MS,
-      retries: meta.retries !== undefined ? meta.retries : (options.method && options.method !== 'GET' ? 0 : 1),
-      signal: meta.signal,
+  const run = (async () => {
+    const headers = {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    };
+    if (token && !meta.skipAuth) {
+      headers.Authorization = `Bearer ${token}`;
     }
-  );
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const isServerUnavailable = res.status === 502 || res.status === 503 || res.status === 504;
-    const fallbackMsg = isServerUnavailable
-      ? 'Unable to connect to server. Please try again.'
-      : res.status >= 500
-        ? 'Server error occurred. Please try again shortly.'
-        : `Request failed (${res.status})`;
-    const err = new Error(data?.error || fallbackMsg);
-    err.status = res.status;
-    err.data = data;
-    err.kind =
-      res.status === 401 || res.status === 403
-        ? 'auth'
-        : isServerUnavailable
-          ? 'server_down'
+    const defaultRetries = isGet ? 2 : (meta.idempotent ? 1 : 1);
+    const retries = meta.retries !== undefined ? meta.retries : defaultRetries;
+    const retryOnDbReconnectingOnly = meta.retryOnDbReconnectingOnly !== undefined
+      ? meta.retryOnDbReconnectingOnly
+      : (!isGet && !meta.idempotent);
+
+    // App authenticates via Bearer JWT headers (no cookies required)
+    const res = await fetchWithTimeout(
+      url,
+      {
+        ...options,
+        headers,
+      },
+      {
+        timeoutMs: meta.timeoutMs || API_TIMEOUT_MS,
+        retries,
+        retryOnDbReconnectingOnly,
+        signal: meta.signal,
+      }
+    );
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const isDbReconnecting = res.status === 503 && data?.code === 'DB_RECONNECTING';
+      const isProxyWaking = res.status === 502 || res.status === 503 || res.status === 504;
+      const fallbackMsg = isDbReconnecting
+        ? 'Database is briefly reconnecting. Please try again in a few seconds.'
+        : isProxyWaking
+          ? 'Server is restarting or waking up. Please wait a moment and try again.'
           : res.status >= 500
-            ? 'server_error'
-            : 'validation';
-    throw err;
+            ? 'Server encountered an unexpected error. Please try again shortly.'
+            : `Request failed (${res.status})`;
+      const err = new Error(data?.error || fallbackMsg);
+      err.status = res.status;
+      err.data = data;
+      err.kind =
+        res.status === 401 || res.status === 403
+          ? 'auth'
+          : isDbReconnecting
+            ? 'db_reconnecting'
+            : isProxyWaking
+              ? 'proxy_waking'
+              : res.status >= 500
+                ? 'server_error'
+                : 'validation';
+      throw err;
+    }
+    return data;
+  })();
+
+  if (dedupeKey) {
+    inflightGetRequests.set(dedupeKey, run);
+    run.finally(() => {
+      if (inflightGetRequests.get(dedupeKey) === run) {
+        inflightGetRequests.delete(dedupeKey);
+      }
+    });
   }
-  return data;
+
+  return run;
 }
 
 export async function checkBackendHealth(options = {}) {
@@ -221,22 +321,27 @@ export async function checkBackendHealth(options = {}) {
       ok: false,
       isNetworkError: true,
       kind: 'offline',
-      error: 'No internet connection detected. Please check your network and try again.',
+      error: 'No internet connection. Please check your Wi-Fi or mobile data.',
     };
   }
   try {
     const res = await fetchWithTimeout(
       `${API_BASE}${API_ENDPOINTS.health}`,
       { method: 'GET', cache: 'no-store' },
-      { timeoutMs: HEALTH_TIMEOUT_MS, retries: 0, signal: options.signal }
+      { timeoutMs: HEALTH_TIMEOUT_MS, retries: 0, signal: options.signal, isHealthProbe: true }
     );
     const data = await res.json().catch(() => ({}));
-    const healthy = res.ok && Boolean(data.success || data.ok) && data.database !== 'disconnected';
+    const healthy = res.ok && Boolean(data.success || data.ok) && data.database === 'connected';
+    const isDbReconnecting = data?.database === 'reconnecting' || data?.status === 'reconnecting';
     return {
       ok: healthy,
       status: res.status,
-      kind: healthy ? 'ok' : (res.status >= 500 && res.status !== 502 && res.status !== 503 && res.status !== 504 ? 'server_error' : 'server_down'),
-      error: healthy ? '' : (data?.error || 'Unable to connect to server. Please try again.'),
+      kind: healthy ? 'ok' : (isDbReconnecting ? 'db_reconnecting' : (res.status === 502 || res.status === 503 || res.status === 504 ? 'proxy_waking' : 'server_error')),
+      error: healthy
+        ? ''
+        : isDbReconnecting
+          ? 'Database is briefly reconnecting. Retrying automatically...'
+          : 'Server is restarting or waking up. Retrying automatically...',
       ...data,
     };
   } catch (err) {
@@ -245,7 +350,7 @@ export async function checkBackendHealth(options = {}) {
       ok: false,
       isNetworkError: Boolean(err?.isNetworkError),
       kind: err?.kind || 'server_down',
-      error: err?.message || 'Unable to connect to server. Please try again.',
+      error: err?.message || 'Server is restarting or temporarily unreachable.',
     };
   }
 }
@@ -300,7 +405,7 @@ export async function signInWithUsername(username, password, options = {}) {
       method: 'POST',
       body: JSON.stringify({ username: cleanUsername, password }),
     },
-    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 0, signal: options.signal }
+    { skipAuth: true, timeoutMs: AUTH_TIMEOUT_MS, retries: 1, idempotent: true, signal: options.signal }
   );
   setAuthToken(data.token);
   return data.access;
@@ -461,10 +566,14 @@ export async function fetchAttendance() {
 }
 
 export async function upsertAttendanceBatch(entries) {
-  const res = await apiRequest('/api/attendance/batch', {
-    method: 'POST',
-    body: JSON.stringify({ entries }),
-  });
+  const res = await apiRequest(
+    '/api/attendance/batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ entries }),
+    },
+    { idempotent: true, retries: 1 }
+  );
   return res.attendance || [];
 }
 
