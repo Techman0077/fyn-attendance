@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { CONFIG, isAllowedOrigin } from './config.js';
 import { closeDatabase, ensureDbConnection, initDatabase, isDatabaseConnected, pingDatabase, resetDatabaseConnection } from './db/connection.js';
-import authRoutes, { initSuperAdminFromEnv } from './routes/auth.js';
+import authRoutes, { verifySuperAdminInDb } from './routes/auth.js';
 import employeesRoutes from './routes/employees.js';
 import attendanceRoutes from './routes/attendance.js';
 import settingsRoutes, { migrateInlineSettingsImages } from './routes/settings.js';
@@ -174,7 +174,7 @@ async function start() {
   console.log(`[Startup] Node ${process.version}, PORT=${CONFIG.port}, DB=${CONFIG.mongoDbName}`);
 
   await initDatabaseWithRetry();
-  await initSuperAdminFromEnv();
+  await verifySuperAdminInDb();
   await migrateInlineSettingsImages();
 
   const server = app.listen(CONFIG.port, '0.0.0.0', () => {

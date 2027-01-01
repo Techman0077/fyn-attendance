@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { col, escapeRegex, nowSqlDateTime, parseJsonField } from '../db/connection.js';
-import { hashPassword, safeEqual, signToken, uid, verifyPassword, verifyPasswordAsync } from '../utils/crypto.js';
+import { hashPassword, signToken, verifyPassword, verifyPasswordAsync } from '../utils/crypto.js';
 import { logActivity } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { buildUserAccess, requireAuth } from '../middleware/auth.js';
@@ -16,18 +16,6 @@ const BOOTSTRAP_CACHE_TTL_MS = 60_000;
 export function invalidateBootstrapCache() {
   bootstrapCache = null;
   bootstrapCacheAt = 0;
-}
-
-function readEnvSuperAdminCredentials() {
-  const username = String(process.env.SUPER_ADMIN_USERNAME || '').trim().toLowerCase();
-  const password = String(process.env.SUPER_ADMIN_PASSWORD || '');
-  return {
-    username,
-    password,
-    fullName: String(process.env.SUPER_ADMIN_FULL_NAME || 'Super Administrator').trim() || 'Super Administrator',
-    email: String(process.env.SUPER_ADMIN_EMAIL || '').trim(),
-    configured: Boolean(username && password),
-  };
 }
 
 function sanitizeForLog(value) {
@@ -49,83 +37,22 @@ async function findUserByUsername(username) {
   );
 }
 
-async function ensureEnvSuperAdminUser(envCreds) {
-  const [saRole, existingUser] = await Promise.all([
-    col('roles').findOne({ slug: 'super_admin' }, { projection: { _id: 0, id: 1 } }),
-    findUserByUsername(envCreds.username),
-  ]);
-  if (!saRole) {
-    throw new Error('Super Admin role is missing from the database.');
-  }
-
-  const now = nowSqlDateTime();
-  let user = existingUser;
-  if (!user) {
-    const id = uid();
-    const pwHash = hashPassword(envCreds.password);
-    await col('users').insertOne({
-      id,
-      username: envCreds.username,
-      password_hash: pwHash,
-      full_name: envCreds.fullName,
-      email: envCreds.email,
-      phone: '',
-      status: 'active',
-      is_super_admin: 1,
-      is_initial_super_admin: 1,
-      created_by: null,
-      created_at: now,
-      updated_at: now,
-    });
-    await col('user_roles').updateOne(
-      { user_id: id, role_id: saRole.id },
-      { $setOnInsert: { user_id: id, role_id: saRole.id, assigned_at: now, assigned_by: null } },
-      { upsert: true }
+// Verify Super Admin account exists in MongoDB (authentication reads strictly from MongoDB, never env vars)
+export async function verifySuperAdminInDb() {
+  const saUsers = await col('users')
+    .find(
+      { is_super_admin: { $in: [1, true] }, status: 'active' },
+      { projection: { _id: 0, username: 1 } }
+    )
+    .toArray();
+  if (saUsers.length > 0) {
+    console.log(
+      `[Auth Config] MongoDB-only authentication active. Active Super Admin account(s): ${saUsers.map((u) => sanitizeForLog(u.username)).join(', ')}.`
     );
-    user = await col('users').findOne({ id }, { projection: { _id: 0 } });
-    console.log(`[Auth] Created Super Admin account from environment (username: ${sanitizeForLog(envCreds.username)}).`);
-    return user;
-  }
-
-  // Non-destructive: preserve existing user row, password_hash, profile, and all other DB data.
-  const needsStatusFix = user.status !== 'active' || (user.is_super_admin !== 1 && user.is_super_admin !== true);
-  if (needsStatusFix) {
-    await col('users').updateOne(
-      { id: user.id },
-      { $set: { status: 'active', is_super_admin: 1, updated_at: now } }
-    );
-    user = { ...user, status: 'active', is_super_admin: 1 };
-    console.log(`[Auth] Ensured active Super Admin status for environment user (username: ${sanitizeForLog(envCreds.username)}).`);
-  }
-
-  const hasRole = await col('user_roles').findOne({ user_id: user.id, role_id: saRole.id }, { projection: { _id: 1 } });
-  if (!hasRole) {
-    await col('user_roles').updateOne(
-      { user_id: user.id, role_id: saRole.id },
-      { $setOnInsert: { user_id: user.id, role_id: saRole.id, assigned_at: now, assigned_by: null } },
-      { upsert: true }
-    );
-    console.log(`[Auth] Assigned super_admin role to environment user (username: ${sanitizeForLog(envCreds.username)}).`);
-  }
-
-  return user;
-}
-
-export async function initSuperAdminFromEnv() {
-  const envCreds = readEnvSuperAdminCredentials();
-  console.log(
-    `[Auth Config] SUPER_ADMIN_USERNAME configured: ${Boolean(envCreds.username)}, SUPER_ADMIN_PASSWORD configured: ${Boolean(envCreds.password)}`
-  );
-  if (!envCreds.configured) {
-    console.warn('[Auth Config] Environment Super Admin login inactive (missing SUPER_ADMIN_USERNAME or SUPER_ADMIN_PASSWORD).');
-    return;
-  }
-
-  const existing = await findUserByUsername(envCreds.username);
-  if (!existing) {
-    await ensureEnvSuperAdminUser(envCreds);
   } else {
-    console.log(`[Auth Config] Existing database account found for SUPER_ADMIN_USERNAME (username: ${sanitizeForLog(envCreds.username)}).`);
+    console.warn(
+      '[Auth Config] WARNING: No active Super Admin account found in MongoDB users collection. Run seed script or create one in MongoDB.'
+    );
   }
 }
 
@@ -185,41 +112,15 @@ router.post(
       return res.status(400).json({ error: 'Username and password are required.' });
     }
 
-    // 1. Authenticate Super Admin directly against Render/environment credentials
-    const envCreds = readEnvSuperAdminCredentials();
-    const matchesEnvUsername = envCreds.configured && safeEqual(username, envCreds.username);
-    const matchesEnvPassword = envCreds.configured && safeEqual(password, envCreds.password);
-
-    if (matchesEnvUsername && matchesEnvPassword) {
-      const user = await ensureEnvSuperAdminUser(envCreds);
-      const access = await buildUserAccess(user.id);
-      const token = signToken({ sub: user.id, username: user.username });
-
-      void logActivity({
-        userId: user.id,
-        username: user.username,
-        action: 'Super Admin Login',
-        module: 'Authentication',
-        details: { username: user.username, source: 'env' },
-      });
-
-      console.log(`[Auth] Super Admin login succeeded via environment credentials (username: ${sanitizeForLog(user.username)}).`);
-      return res.json({ token, access });
-    }
-
-    // 2. Normal database user login (preserves existing users and DB-changed passwords)
+    // Authenticate ALL accounts (Super Admin, Admin, Users) strictly against MongoDB users collection
     const user = await findUserByUsername(username);
     if (!user) {
-      console.warn(
-        `[Auth] Login failed (401): user not found (username: ${sanitizeForLog(username)}, env_configured: ${envCreds.configured}, env_username_match: ${matchesEnvUsername}).`
-      );
+      console.warn(`[Auth] Login failed (401): user not found (username: ${sanitizeForLog(username)}).`);
       return res.status(401).json({ error: 'Invalid username or password.' });
     }
     const passwordOk = await verifyPasswordAsync(password, user.password_hash);
     if (!passwordOk) {
-      console.warn(
-        `[Auth] Login failed (401): password mismatch (username: ${sanitizeForLog(username)}, env_configured: ${envCreds.configured}, env_username_match: ${matchesEnvUsername}).`
-      );
+      console.warn(`[Auth] Login failed (401): password mismatch (username: ${sanitizeForLog(username)}).`);
       return res.status(401).json({ error: 'Invalid username or password.' });
     }
     if (user.status !== 'active') {
@@ -229,16 +130,17 @@ router.post(
 
     const access = await buildUserAccess(user.id);
     const token = signToken({ sub: user.id, username: user.username });
+    const isSa = Boolean(access?.is_super_admin);
 
     void logActivity({
       userId: user.id,
       username: user.username,
-      action: 'User Login',
+      action: isSa ? 'Super Admin Login' : 'User Login',
       module: 'Authentication',
-      details: { username: user.username, source: 'database' },
+      details: { username: user.username, source: 'mongodb' },
     });
 
-    console.log(`[Auth] User login succeeded via database (username: ${sanitizeForLog(user.username)}).`);
+    console.log(`[Auth] ${isSa ? 'Super Admin' : 'User'} login succeeded via MongoDB (username: ${sanitizeForLog(user.username)}).`);
     res.json({ token, access });
   })
 );
