@@ -25,7 +25,7 @@ export function isAttendanceLocked(dateStr, now = new Date()) {
 }
 
 const lockedMessage = (dateStr) =>
-  `Attendance for ${formatDateDMY(dateStr)} is permanently locked (automatic lock at 12:00 AM IST on the next day). Locked records cannot be edited, deleted, or modified by anyone.`;
+  `Attendance for ${formatDateDMY(dateStr)} is locked (automatic lock at 12:00 AM IST on the next day). Only Super Admin can add, edit, or delete previous attendance records.`;
 
 const mapAtt = (r, refTodayIST = todayIST()) => ({
   id: r.id,
@@ -36,6 +36,10 @@ const mapAtt = (r, refTodayIST = todayIST()) => ({
   outTime: r.out_time || '',
   reason: r.reason || '',
   locked: Boolean(r.date && r.date < refTodayIST),
+  previousOverride: Boolean(r.previous_override),
+  updatedByName: r.updated_by_name || r.override_by_name || '',
+  updatedByUsername: r.updated_by_username || r.override_by_username || '',
+  updatedAt: r.updated_at || r.created_at || '',
 });
 
 const ALLOWED_STATUSES = new Set([
@@ -136,8 +140,9 @@ router.post(
           error: 'Access denied: you cannot mark attendance for an employee not allocated to your account.',
         });
       }
-      // Automatic next-day lock (12:00 AM IST) — strictly applies to ALL users including Super Admin
-      if (item.date < today) {
+      // Automatic next-day lock (12:00 AM IST) — strictly enforced for Admin and all non-Super-Admin users.
+      // ONLY Super Admin (req.access.is_super_admin) can override to add/edit previous attendance records.
+      if (item.date < today && !isSuper) {
         return res.status(403).json({
           error: lockedMessage(item.date),
           code: 'ATTENDANCE_LOCKED',
@@ -146,7 +151,7 @@ router.post(
       }
       const existing = await attCol.findOne(
         { emp_id: item.empId, date: item.date },
-        { projection: { _id: 0, id: 1 } }
+        { projection: { _id: 0, id: 1, status: 1 } }
       );
       existingMap.set(`${item.empId}::${item.date}`, existing);
       if (existing && !canEdit) {
@@ -158,27 +163,50 @@ router.post(
     }
 
     const now = nowSqlDateTime();
+    const actorName = req.user.full_name || req.user.username;
     const savedIds = [];
+    const overrideChanges = [];
     for (const item of entries) {
       const existing = existingMap.get(`${item.empId}::${item.date}`);
       const id = existing?.id || item.id || shortId();
       const inTime = item.status === 'Present' ? String(item.inTime || '') : '';
       const outTime = item.status === 'Present' ? String(item.outTime || '') : '';
+      const isPastOverride = item.date < today && isSuper;
+      const setDoc = {
+        status: item.status,
+        in_time: inTime,
+        out_time: outTime,
+        ...(item.reason !== undefined ? { reason: String(item.reason || '').trim().slice(0, 300) } : {}),
+        marked_by: req.user.id,
+        updated_by: req.user.id,
+        updated_by_username: req.user.username,
+        updated_by_name: actorName,
+        updated_at: now,
+      };
+      if (isPastOverride) {
+        setDoc.previous_override = true;
+        setDoc.override_by = req.user.id;
+        setDoc.override_by_username = req.user.username;
+        setDoc.override_by_name = actorName;
+        setDoc.override_at = now;
+        if (existing?.status) setDoc.previous_status = existing.status;
+        overrideChanges.push({
+          empId: item.empId,
+          date: formatDateDMY(item.date),
+          action: existing ? 'edited' : 'added',
+          from: existing?.status || null,
+          to: item.status,
+        });
+      }
       await attCol.updateOne(
         { emp_id: item.empId, date: item.date },
         {
-          $set: {
-            status: item.status,
-            in_time: inTime,
-            out_time: outTime,
-            ...(item.reason !== undefined ? { reason: String(item.reason || '').trim().slice(0, 300) } : {}),
-            marked_by: req.user.id,
-            updated_at: now,
-          },
+          $set: setDoc,
           $setOnInsert: {
             id,
             emp_id: item.empId,
             date: item.date,
+            created_by: req.user.id,
             created_at: now,
           },
         },
@@ -195,9 +223,14 @@ router.post(
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
-      action: 'Attendance Saved',
+      action: overrideChanges.length > 0 ? 'Previous Attendance Modified (Super Admin)' : 'Attendance Saved',
       module: 'Attendance',
-      details: { count: saved.length, dates: [...new Set(saved.map((r) => r.date))] },
+      details: {
+        count: saved.length,
+        dates: [...new Set(saved.map((r) => r.date))],
+        override: overrideChanges.length > 0,
+        ...(overrideChanges.length > 0 ? { changes: overrideChanges.slice(0, 50) } : {}),
+      },
     });
 
     res.json({ attendance: saved });
@@ -243,7 +276,7 @@ router.post(
     const canEdit = isSuper || req.permSet.has('attendance.edit');
 
     const lockedDate = dates.find((d) => d < today);
-    if (lockedDate) {
+    if (lockedDate && !isSuper) {
       return res.status(403).json({
         error: lockedMessage(lockedDate),
         code: 'ATTENDANCE_LOCKED',
@@ -300,25 +333,42 @@ router.post(
     }
 
     const now = nowSqlDateTime();
+    const actorName = req.user.full_name || req.user.username;
     const savedIds = [];
+    let hasPastOverride = false;
     for (const d of datesToWrite) {
       const existing = existingByDate.get(d);
       const id = existing?.id || shortId();
+      const isPastOverride = d < today && isSuper;
+      if (isPastOverride) hasPastOverride = true;
+      const setDoc = {
+        status: 'Sick Leave',
+        in_time: '',
+        out_time: '',
+        reason,
+        marked_by: req.user.id,
+        updated_by: req.user.id,
+        updated_by_username: req.user.username,
+        updated_by_name: actorName,
+        updated_at: now,
+      };
+      if (isPastOverride) {
+        setDoc.previous_override = true;
+        setDoc.override_by = req.user.id;
+        setDoc.override_by_username = req.user.username;
+        setDoc.override_by_name = actorName;
+        setDoc.override_at = now;
+        if (existing?.status) setDoc.previous_status = existing.status;
+      }
       await attCol.updateOne(
         { emp_id: empId, date: d },
         {
-          $set: {
-            status: 'Sick Leave',
-            in_time: '',
-            out_time: '',
-            reason,
-            marked_by: req.user.id,
-            updated_at: now,
-          },
+          $set: setDoc,
           $setOnInsert: {
             id,
             emp_id: empId,
             date: d,
+            created_by: req.user.id,
             created_at: now,
           },
         },
@@ -336,7 +386,7 @@ router.post(
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
-      action: 'Sick Leave Range Saved',
+      action: hasPastOverride ? 'Sick Leave Range Saved (Previous Date Override)' : 'Sick Leave Range Saved',
       module: 'Attendance',
       details: {
         employee_code: empExists.code,
@@ -345,6 +395,7 @@ router.post(
         to: formatDateDMY(toDate),
         days_saved: saved.length,
         days_skipped: dates.length - datesToWrite.length,
+        override: hasPastOverride,
         reason: reason || null,
       },
     });
@@ -374,7 +425,9 @@ router.delete(
         error: 'Access denied: you cannot delete attendance for an unallocated employee.',
       });
     }
-    if (date < todayIST()) {
+    const isSuper = Boolean(req.access?.is_super_admin);
+    const isPastDate = date < todayIST();
+    if (isPastDate && !isSuper) {
       return res.status(403).json({
         error: lockedMessage(date),
         code: 'ATTENDANCE_LOCKED',
@@ -386,9 +439,9 @@ router.delete(
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
-      action: 'Attendance Cleared',
+      action: isPastDate ? 'Previous Attendance Cleared (Super Admin)' : 'Attendance Cleared',
       module: 'Attendance',
-      details: { empId, date },
+      details: { empId, date, override: isPastDate },
     });
     res.json({ ok: true });
   })
@@ -401,7 +454,7 @@ router.delete(
   asyncHandler(async (req, res) => {
     const existing = await col('attendance').findOne(
       { id: req.params.id },
-      { projection: { _id: 0, emp_id: 1, date: 1 } }
+      { projection: { _id: 0, emp_id: 1, date: 1, status: 1 } }
     );
     if (!existing) return res.status(404).json({ error: 'Attendance record not found.' });
     if (!isEmployeeAccessible(req, existing.emp_id)) {
@@ -409,7 +462,9 @@ router.delete(
         error: 'Access denied: you cannot delete attendance for an unallocated employee.',
       });
     }
-    if (existing.date < todayIST()) {
+    const isSuper = Boolean(req.access?.is_super_admin);
+    const isPastDate = existing.date < todayIST();
+    if (isPastDate && !isSuper) {
       return res.status(403).json({
         error: lockedMessage(existing.date),
         code: 'ATTENDANCE_LOCKED',
@@ -421,9 +476,9 @@ router.delete(
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
-      action: 'Attendance Deleted',
+      action: isPastDate ? 'Previous Attendance Deleted (Super Admin)' : 'Attendance Deleted',
       module: 'Attendance',
-      details: { empId: existing.emp_id, date: existing.date },
+      details: { empId: existing.emp_id, date: existing.date, previousStatus: existing.status, override: isPastDate },
     });
     res.json({ ok: true });
   })

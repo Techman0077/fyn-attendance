@@ -21,7 +21,8 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const canEdit = hasPerm(access, 'attendance.edit');
   const canDelete = hasPerm(access, 'attendance.delete');
   const isSuperAdmin = Boolean(access?.is_super_admin);
-  // Automatic next-day lock at 12:00 AM IST applies equally to ALL users including Super Admin
+  // Automatic next-day lock at 12:00 AM IST applies to Admin and all non-Super-Admin users.
+  // Super Admin exclusively has override access to add, edit, or delete previous attendance records.
   const canManageHolidays = Boolean(isSuperAdmin || hasPerm(access, 'holidays.manage'));
   const userAssignedSite = access?.profile?.assigned_site || '';
 
@@ -89,8 +90,8 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const isFuture = selectedDate > t;
   const isPast = isAttendanceDateLocked(selectedDate);
   const isSun = isSundayDate(selectedDate);
-  // Applies to ALL users including Super Admin
-  const prevBlocked = isPast;
+  // Locked for Admin and all non-Super-Admin users; Super Admin can exclusively override
+  const prevBlocked = isPast && !isSuperAdmin;
 
   const dateRecordMap = useMemo(() => {
     const m = {};
@@ -210,7 +211,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     setBulkMsg('');
     setBulkErr('');
     if (!selectedDate) return setBulkErr('Please select a date.');
-    if (prevBlocked) return setBulkErr(`Attendance for ${formatDateDMY(selectedDate)} is permanently locked (12:00 AM IST next-day lock).`);
+    if (prevBlocked) return setBulkErr(`Attendance for ${formatDateDMY(selectedDate)} is locked (12:00 AM IST next-day lock). Only Super Admin can add or edit previous attendance.`);
     if (!filteredEmployees.length) return setBulkErr(selectedSite ? `No employees found for client "${selectedSite}".` : 'Add employees first.');
 
     const toSave = [];
@@ -275,7 +276,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     setIndMsg('');
     setIndErr('');
     if (!selectedDate) return setIndErr('Select a date first.');
-    if (prevBlocked) return setIndErr(`Attendance for ${formatDateDMY(selectedDate)} is permanently locked (12:00 AM IST next-day lock).`);
+    if (prevBlocked) return setIndErr(`Attendance for ${formatDateDMY(selectedDate)} is locked (12:00 AM IST next-day lock). Only Super Admin can add or edit previous attendance.`);
     if (!indEmpId) return setIndErr('Select an employee.');
     const existing = dateRecordMap[indEmpId];
     if (existing && !canEdit) return setIndErr('Your role does not have permission to edit existing attendance.');
@@ -308,7 +309,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
   const slDateList = useMemo(() => enumerateDateRange(slFrom, slTo), [slFrom, slTo]);
   const slInvalidRange = Boolean(slFrom && slTo && slTo < slFrom);
   const slOverLimit = slDateList.length > 366;
-  const slPastBlocked = Boolean(slFrom && isAttendanceDateLocked(slFrom));
+  const slPastBlocked = Boolean(slFrom && isAttendanceDateLocked(slFrom) && !isSuperAdmin);
   const slSelectedEmp = slEmpId ? employees.find((x) => x.id === slEmpId) : null;
 
   const mergeAttendanceRecords = (savedRows) => {
@@ -336,7 +337,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
     if (!slFrom || !slTo) return setSlErr('Please select both From Date and To Date.');
     if (slInvalidRange) return setSlErr('To Date cannot be earlier than From Date.');
     if (slOverLimit) return setSlErr('Date range cannot exceed 366 days at once.');
-    if (slPastBlocked) return setSlErr(`Cannot mark Sick Leave for past date (${formatDateDMY(slFrom)}). Attendance locks automatically at 12:00 AM IST.`);
+    if (slPastBlocked) return setSlErr(`Cannot mark Sick Leave for past date (${formatDateDMY(slFrom)}). Attendance locks automatically at 12:00 AM IST. Only Super Admin can modify previous attendance.`);
     if (!canAdd && !canEdit) return setSlErr('Your role does not have permission to mark attendance.');
 
     setSlBusy(true);
@@ -480,7 +481,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
             <input
               type="date"
               value={selectedDate}
-              min={t}
+              min={isSuperAdmin ? undefined : t}
               onChange={(e) => handleDateChange(e.target.value)}
               aria-label="Attendance Date"
             />
@@ -489,7 +490,8 @@ export default function Attendance({ employees, attendance, setAttendance, holid
             Today
           </button>
           {selectedDate === t && <span className="tag present">Today (Editable)</span>}
-          {isPast && <span className="tag absent">Locked</span>}
+          {isPast && isSuperAdmin && <span className="tag holiday">Past Date (Super Admin Edit)</span>}
+          {isPast && !isSuperAdmin && <span className="tag absent">Locked</span>}
           {isSun && <span className="tag sunday">Sunday</span>}
           {holidaysOnSelectedDate.length > 0 && <span className="tag holiday">Gov. Holiday</span>}
           {isFuture && <span className="tag future-pill">Future Date</span>}
@@ -590,7 +592,13 @@ export default function Attendance({ employees, attendance, setAttendance, holid
 
       {prevBlocked && (
         <div className="alert">
-          Attendance for <strong>{formatDateDMY(selectedDate)}</strong> is permanently locked (automatic next-day lock at 12:00 AM IST). View only — nobody, including Super Admin, can edit or delete locked records.
+          Attendance for <strong>{formatDateDMY(selectedDate)}</strong> is locked (automatic next-day lock at 12:00 AM IST). View only — only Super Admin can add, edit, or delete previous attendance records.
+        </div>
+      )}
+
+      {isPast && isSuperAdmin && (
+        <div className="info-banner">
+          <strong>Super Admin Override Active — {formatDateDMY(selectedDate)}:</strong> This previous date is locked for Admin and Users, but you can add, edit, or delete attendance records. All modifications are recorded in Activity Logs with your username and timestamp.
         </div>
       )}
 
@@ -1058,7 +1066,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                     type="date"
                     required
                     value={slFrom}
-                    min={t}
+                    min={isSuperAdmin ? undefined : t}
                     onChange={(e) => {
                       const val = e.target.value;
                       setSlFrom(val);
@@ -1075,7 +1083,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                     type="date"
                     required
                     value={slTo}
-                    min={slFrom || t}
+                    min={isSuperAdmin ? (slFrom || undefined) : (slFrom || t)}
                     onChange={(e) => {
                       setSlTo(e.target.value);
                       setSlMsg('');
@@ -1106,7 +1114,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                 <div className="alert">Date range cannot exceed 366 days at once.</div>
               )}
               {slPastBlocked && (
-                <div className="alert">Past dates are permanently locked (12:00 AM IST next-day lock) and cannot be modified.</div>
+                <div className="alert">Past dates are locked (12:00 AM IST next-day lock). Only Super Admin can modify previous attendance.</div>
               )}
 
               {!slInvalidRange && !slOverLimit && slDateList.length > 0 && (
@@ -1227,18 +1235,28 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                         {a.reason}
                       </div>
                     )}
+                    {a.previousOverride && a.updatedByName && (
+                      <div className="muted" style={{ fontSize: 10, marginTop: 2 }}>
+                        Edited by {a.updatedByName}{a.updatedAt ? ` • ${formatDateDMY(a.updatedAt.slice(0, 10))} ${a.updatedAt.slice(11, 16)}` : ''}
+                      </div>
+                    )}
                   </td>
                   <td>{a.inTime || '-'}</td>
                   <td>{a.outTime || '-'}</td>
                   <td className="actions">
                     <div className="action-group">
-                      {a.locked || isAttendanceDateLocked(a.date) ? (
-                        <span className="tag future-pill" title="Locked automatically at 12:00 AM IST next day">
+                      {(a.locked || isAttendanceDateLocked(a.date)) && !isSuperAdmin ? (
+                        <span className="tag future-pill" title="Locked automatically at 12:00 AM IST next day. Only Super Admin can edit previous attendance.">
                           Locked
                         </span>
                       ) : (
                         <>
-                          {canEdit && (
+                          {(a.locked || isAttendanceDateLocked(a.date)) && isSuperAdmin && (
+                            <span className="tag holiday" title="Past date — locked for Admin & Users, editable by Super Admin">
+                              Past
+                            </span>
+                          )}
+                          {(canEdit || isSuperAdmin) && (
                             <button
                               type="button"
                               className="btn-sm btn-icon"
@@ -1254,7 +1272,7 @@ export default function Attendance({ employees, attendance, setAttendance, holid
                               <EditIcon size={14} /> Edit
                             </button>
                           )}
-                          {canDelete && (
+                          {(canDelete || isSuperAdmin) && (
                             <button
                               type="button"
                               className="btn-sm btn-icon danger"
