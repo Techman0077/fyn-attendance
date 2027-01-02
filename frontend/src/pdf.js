@@ -898,8 +898,8 @@ export function clientSummaryReportXlsx(data, co) {
 // Exact structure:
 //   Row 1 (merged): Company Name
 //   Row 2 (merged): DD MMM YY TO DD MMM YY
-//   Row 3 (header): NAME | LEAVE DAYS
-//   Body rows:      Employee Name | count or NIL
+//   Row 3 (header): NAME | CLIENT SITE | LEAVE DATES | LEAVE DAYS
+//   Body rows:      Employee Name | Client Site | Dates | count or NIL
 // ============================================================================
 export function shortLeaveReportPdf(data) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -909,6 +909,8 @@ export function shortLeaveReportPdf(data) {
 
   const body = rows.map((r) => [
     String(r.name || '-').trim().toUpperCase(),
+    String(r.site || '-').trim().toUpperCase(),
+    String(r.leaveDates || '-').trim().toUpperCase(),
     r.leaveDays > 0 ? String(r.leaveDays) : 'NIL',
   ]);
 
@@ -921,7 +923,7 @@ export function shortLeaveReportPdf(data) {
       [
         {
           content: companyTitle,
-          colSpan: 2,
+          colSpan: 4,
           styles: {
             halign: 'center',
             valign: 'middle',
@@ -936,12 +938,12 @@ export function shortLeaveReportPdf(data) {
       [
         {
           content: rangeText,
-          colSpan: 2,
+          colSpan: 4,
           styles: {
             halign: 'center',
             valign: 'middle',
             fontStyle: 'bold',
-            fontSize: 10,
+            fontSize: 9.8,
             textColor: [30, 41, 59],
             fillColor: [248, 250, 252],
             cellPadding: { top: 3, bottom: 3, left: 4, right: 4 },
@@ -955,10 +957,34 @@ export function shortLeaveReportPdf(data) {
             halign: 'left',
             valign: 'middle',
             fontStyle: 'bold',
-            fontSize: 9.5,
+            fontSize: 8.8,
             textColor: [255, 255, 255],
             fillColor: [30, 41, 59],
-            cellPadding: { top: 3, bottom: 3, left: 4, right: 4 },
+            cellPadding: { top: 3, bottom: 3, left: 3.5, right: 3.5 },
+          },
+        },
+        {
+          content: 'CLIENT SITE',
+          styles: {
+            halign: 'left',
+            valign: 'middle',
+            fontStyle: 'bold',
+            fontSize: 8.8,
+            textColor: [255, 255, 255],
+            fillColor: [30, 41, 59],
+            cellPadding: { top: 3, bottom: 3, left: 3.5, right: 3.5 },
+          },
+        },
+        {
+          content: 'LEAVE DATES',
+          styles: {
+            halign: 'left',
+            valign: 'middle',
+            fontStyle: 'bold',
+            fontSize: 8.8,
+            textColor: [255, 255, 255],
+            fillColor: [30, 41, 59],
+            cellPadding: { top: 3, bottom: 3, left: 3.5, right: 3.5 },
           },
         },
         {
@@ -967,10 +993,10 @@ export function shortLeaveReportPdf(data) {
             halign: 'center',
             valign: 'middle',
             fontStyle: 'bold',
-            fontSize: 9.5,
+            fontSize: 8.8,
             textColor: [255, 255, 255],
             fillColor: [30, 41, 59],
-            cellPadding: { top: 3, bottom: 3, left: 4, right: 4 },
+            cellPadding: { top: 3, bottom: 3, left: 2.5, right: 2.5 },
           },
         },
       ],
@@ -978,18 +1004,21 @@ export function shortLeaveReportPdf(data) {
     body,
     styles: {
       font: 'helvetica',
-      fontSize: 9.2,
+      fontSize: 8.4,
       textColor: [15, 23, 42],
       lineColor: [100, 116, 139],
       lineWidth: 0.25,
-      cellPadding: { top: 2.6, bottom: 2.6, left: 4, right: 4 },
+      cellPadding: { top: 2.5, bottom: 2.5, left: 3.5, right: 3.5 },
+      overflow: 'linebreak',
     },
     alternateRowStyles: {
       fillColor: [249, 250, 251],
     },
     columnStyles: {
-      0: { cellWidth: 132, halign: 'left' },
-      1: { cellWidth: 46, halign: 'center', fontStyle: 'bold' },
+      0: { cellWidth: 48, halign: 'left' },
+      1: { cellWidth: 36, halign: 'left' },
+      2: { cellWidth: 70, halign: 'left' },
+      3: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
     },
     showHead: 'everyPage',
   });
@@ -1006,25 +1035,31 @@ export function shortLeaveReportXlsx(data) {
 
   const bodyRows = rows.map((r) => [
     String(r.name || '-').trim().toUpperCase(),
+    String(r.site || '-').trim().toUpperCase(),
+    String(r.leaveDates || '-').trim().toUpperCase(),
     r.leaveDays > 0 ? r.leaveDays : 'NIL',
   ]);
 
   const sheetRows = [
-    [companyTitle, ''],
-    [rangeText, ''],
-    ['NAME', 'LEAVE DAYS'],
+    [companyTitle, '', '', ''],
+    [rangeText, '', '', ''],
+    ['NAME', 'CLIENT SITE', 'LEAVE DATES', 'LEAVE DAYS'],
     ...bodyRows,
   ];
 
   const ws = XLSX.utils.aoa_to_sheet(sheetRows);
-  const maxNameLen = bodyRows.reduce((max, r) => Math.max(max, String(r[0] || '').length), 20);
+  const maxNameLen = bodyRows.reduce((max, r) => Math.max(max, String(r[0] || '').length), 18);
+  const maxSiteLen = bodyRows.reduce((max, r) => Math.max(max, String(r[1] || '').length), 14);
+  const maxDatesLen = bodyRows.reduce((max, r) => Math.max(max, String(r[2] || '').length), 18);
   ws['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 1 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 1 } },
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 3 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 3 } },
   ];
   ws['!cols'] = [
-    { wch: Math.min(48, Math.max(26, maxNameLen + 4)) },
-    { wch: 16 },
+    { wch: Math.min(36, Math.max(22, maxNameLen + 3)) },
+    { wch: Math.min(30, Math.max(16, maxSiteLen + 3)) },
+    { wch: Math.min(52, Math.max(22, maxDatesLen + 3)) },
+    { wch: 14 },
   ];
   ws['!rows'] = [
     { hpt: 24 },
@@ -1032,7 +1067,7 @@ export function shortLeaveReportXlsx(data) {
     { hpt: 22 },
     ...bodyRows.map(() => ({ hpt: 19 })),
   ];
-  ws['!margins'] = { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 };
+  ws['!margins'] = { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 };
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Short Leave Report');

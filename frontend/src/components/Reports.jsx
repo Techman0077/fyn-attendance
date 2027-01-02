@@ -482,25 +482,31 @@ export default function Reports({ employees, attendance, holidays = [], company,
       return s === filterKey;
     });
 
-    const leaveCountByEmp = new Map();
+    const leaveDatesByEmp = new Map();
     if (!invalidRange && shortFrom && shortTo) {
       mergedAttendance.forEach((r) => {
         if (!r || !r.empId || !r.date) return;
         if (r.date < shortFrom || r.date > shortTo) return;
         if (!LEAVE_STATUS_SET.has(r.status)) return;
-        leaveCountByEmp.set(r.empId, (leaveCountByEmp.get(r.empId) || 0) + 1);
+        if (!leaveDatesByEmp.has(r.empId)) leaveDatesByEmp.set(r.empId, []);
+        leaveDatesByEmp.get(r.empId).push(r.date);
       });
     }
 
-    const rows = scopedEmployees.map((x) => ({
-      id: x.id,
-      name: String(x.name || '-').trim(),
-      leaveDays: leaveCountByEmp.get(x.id) || 0,
-    }));
+    const rows = scopedEmployees.map((x) => {
+      const sortedDates = (leaveDatesByEmp.get(x.id) || []).sort((d1, d2) => d1.localeCompare(d2));
+      return {
+        id: x.id,
+        name: String(x.name || '-').trim(),
+        site: String(x.site || '').trim() || '-',
+        leaveDates: sortedDates.length ? sortedDates.map(formatShortDate).join(', ') : '-',
+        leaveDays: sortedDates.length,
+      };
+    });
 
     const companyName = String(company?.name || '').trim() || 'COMPANY NAME';
     const rangeText = shortFrom && shortTo
-      ? `${formatShortDate(shortFrom)} TO ${formatShortDate(shortTo)}`
+      ? `${formatShortDate(shortFrom)} TO ${formatShortDate(shortTo)}${shortSite ? ` | CLIENT: ${shortSite.toUpperCase()}` : ''}`
       : '';
 
     return {
@@ -1079,12 +1085,12 @@ export default function Reports({ employees, attendance, holidays = [], company,
             </div>
           </div>
 
-          <div className="panel tablewrap" style={{ maxWidth: 680 }}>
+          <div className="panel tablewrap">
             <table className="report-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
                   <th
-                    colSpan="2"
+                    colSpan="4"
                     style={{ textAlign: 'center', fontSize: 15, fontWeight: 700, padding: '10px 12px', letterSpacing: '0.02em' }}
                   >
                     {shortReportData.companyName}
@@ -1092,7 +1098,7 @@ export default function Reports({ employees, attendance, holidays = [], company,
                 </tr>
                 <tr>
                   <th
-                    colSpan="2"
+                    colSpan="4"
                     style={{ textAlign: 'center', fontSize: 13, fontWeight: 700, padding: '8px 12px' }}
                   >
                     {shortReportData.rangeText}
@@ -1100,13 +1106,17 @@ export default function Reports({ employees, attendance, holidays = [], company,
                 </tr>
                 <tr>
                   <th style={{ textAlign: 'left', fontWeight: 700, padding: '8px 12px' }}>NAME</th>
-                  <th style={{ textAlign: 'center', fontWeight: 700, padding: '8px 12px', width: 140 }}>LEAVE DAYS</th>
+                  <th style={{ textAlign: 'left', fontWeight: 700, padding: '8px 12px' }}>CLIENT SITE</th>
+                  <th style={{ textAlign: 'left', fontWeight: 700, padding: '8px 12px' }}>LEAVE DATES</th>
+                  <th style={{ textAlign: 'center', fontWeight: 700, padding: '8px 12px', width: 120 }}>LEAVE DAYS</th>
                 </tr>
               </thead>
               <tbody>
                 {shortReportData.rows.map((r) => (
                   <tr key={r.id}>
                     <td style={{ textAlign: 'left', padding: '7px 12px' }}>{r.name.toUpperCase()}</td>
+                    <td style={{ textAlign: 'left', padding: '7px 12px' }}>{r.site.toUpperCase()}</td>
+                    <td style={{ textAlign: 'left', padding: '7px 12px', fontSize: 12 }}>{r.leaveDates}</td>
                     <td style={{ textAlign: 'center', fontWeight: 700, padding: '7px 12px' }}>
                       {r.leaveDays > 0 ? r.leaveDays : 'NIL'}
                     </td>
@@ -1114,7 +1124,7 @@ export default function Reports({ employees, attendance, holidays = [], company,
                 ))}
                 {!shortReportData.rows.length && (
                   <tr>
-                    <td colSpan="2" className="empty">No employees found for the selected scope.</td>
+                    <td colSpan="4" className="empty">No employees found for the selected scope.</td>
                   </tr>
                 )}
               </tbody>
