@@ -3,7 +3,7 @@ import { STATUS, cat, today, formatDateDMY, holidayAppliesToSite } from '../util
 import { reportPdf, reportXlsx, overallReportPdf, overallReportXlsx, clientSummaryReportPdf, clientSummaryReportXlsx, shortLeaveReportPdf, shortLeaveReportXlsx } from '../pdf.js';
 
 const SHORT_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const LEAVE_STATUS_SET = new Set(['Casual Leave', 'Sick Leave', 'Personal Leave', 'Government Holiday']);
+const LEAVE_STATUS_SET = new Set(['Casual Leave', 'Sick Leave', 'Absent / LOP']);
 
 function formatShortDate(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '').trim());
@@ -1024,7 +1024,7 @@ export default function Reports({ employees, attendance, holidays = [], company,
           <div className="panel">
             <h3 style={{ marginTop: 0 }}>Short Leave Report</h3>
             <p className="muted" style={{ marginTop: 0 }}>
-              Compact printable leave summary showing only employee name and total leave days (NIL if none). Present, Sundays, and Absent / LOP are excluded.
+              Compact printable leave summary showing employee name, client site, leave dates, and total count (NIL if none). Includes Casual Leave (CL), Sick Leave (SL), and Absent / LOP only. Present, Sundays, and Government Holidays are excluded.
             </p>
             <div className="form" style={{ marginTop: 12 }}>
               <label>
