@@ -309,8 +309,12 @@ export default function App() {
         if (ws.kind === 'auth') {
           const pub = await fetchPublicBootstrap({ signal: controller.signal });
           if (active && pub.ok) setPublicBootstrap(pub);
+        } else if (ws.kind === 'offline') {
+          setConnStatus('network_offline');
         } else {
-          setConnStatus(ws.kind === 'offline' ? 'network_offline' : 'offline');
+          // Transient blip or Render redeploy: keep JWT intact and auto-recover in background
+          setConnStatus('waking');
+          runHealthCheck({ manual: false });
         }
       }
       setBooting(false);
