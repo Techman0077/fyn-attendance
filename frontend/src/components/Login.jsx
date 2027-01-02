@@ -209,7 +209,7 @@ export default function Login({
           )}
           {connStatus === 'offline' && !err && !wakingMsg && (
             <div className="alert" style={{ margin: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <span>Server is temporarily unreachable. Please try again in a moment.</span>
+              <span>Unable to reach the server — it may be waking up. Please wait a moment and click Retry.</span>
               {onRetryConnection && (
                 <button type="button" className="btn-sm" onClick={onRetryConnection}>
                   Retry

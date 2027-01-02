@@ -70,6 +70,7 @@ const HEALTH_PING_CACHE_MS = 5000;
 
 app.get('/api/health', async (req, res) => {
   const mem = process.memoryUsage();
+  const cpu = process.cpuUsage();
   const now = Date.now();
   let dbConnected = false;
   let dbPingMs = lastHealthPing.pingMs;
@@ -117,6 +118,10 @@ app.get('/api/health', async (req, res) => {
       rss: Math.round(mem.rss / 1048576),
       heapUsed: Math.round(mem.heapUsed / 1048576),
     },
+    cpu_ms: {
+      user: Math.round(cpu.user / 1000),
+      system: Math.round(cpu.system / 1000),
+    },
     timestamp: new Date().toISOString(),
     service: 'attendance-system-backend',
   });
@@ -163,7 +168,14 @@ app.use((err, req, res, next) => {
   const isMongoTransient =
     isClosedTopology ||
     /MongoNetwork|MongoServerSelection|MongoNotConnected|MongoPoolCleared|ReplicaSetNoPrimary/i.test(`${errName} ${msg}`);
-  console.error('[API Error]', errName || 'Error', msg);
+  console.error(JSON.stringify({
+    level: 'error',
+    time: new Date().toISOString(),
+    method: req.method,
+    path: req.originalUrl,
+    errorName: errName || 'Error',
+    message: msg,
+  }));
   if (isMongoTransient) {
     // Only reset the shared pool if MongoDB explicitly reports a permanently closed topology/client.
     // Let the MongoDB driver heal transient socket errors internally without kicking off other users.

@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { STATUS_META, statusLabel, todayIST, isAttendanceDateLocked, isSundayDate, uid, cat, formatDateDMY, enumerateDateRange, findHolidaysOnDate, findHolidayForEmpDate } from '../utils.js';
 import {
+  fetchAttendance,
   upsertAttendanceBatch,
   submitSickLeaveRange,
   deleteAttendanceRecord,
@@ -160,7 +161,35 @@ export default function Attendance({ employees, attendance, setAttendance, holid
       };
     });
 
-    const savedRows = await upsertAttendanceBatch(prepared);
+    let savedRows;
+    try {
+      savedRows = await upsertAttendanceBatch(prepared);
+    } catch (error) {
+      // If a network drop/timeout occurred after sending the request, verify in MongoDB
+      // whether the atomic upsert already committed so we never falsely report failure or lose data.
+      if (error?.isNetworkError || error?.kind === 'timeout' || error?.kind === 'proxy_waking') {
+        try {
+          const latest = await fetchAttendance();
+          const matched = prepared.map((p) =>
+            latest.find(
+              (r) =>
+                r.empId === p.empId &&
+                r.date === p.date &&
+                r.status === p.status &&
+                (p.status !== 'Present' || ((r.inTime || '') === (p.inTime || '') && (r.outTime || '') === (p.outTime || '')))
+            )
+          );
+          if (matched.every(Boolean)) {
+            setAttendance(latest);
+            return;
+          }
+        } catch {
+          // fall through to rethrow original error while keeping all draft inputs intact
+        }
+      }
+      throw error;
+    }
+
     setAttendance((prev) => {
       let next = [...prev];
       savedRows.forEach((rec) => {
