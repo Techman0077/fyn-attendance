@@ -1,6 +1,16 @@
 import { useState, useMemo } from 'react';
 import { STATUS, cat, today, formatDateDMY, holidayAppliesToSite } from '../utils.js';
-import { reportPdf, reportXlsx, overallReportPdf, overallReportXlsx, clientSummaryReportPdf, clientSummaryReportXlsx } from '../pdf.js';
+import { reportPdf, reportXlsx, overallReportPdf, overallReportXlsx, clientSummaryReportPdf, clientSummaryReportXlsx, shortLeaveReportPdf, shortLeaveReportXlsx } from '../pdf.js';
+
+const SHORT_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const LEAVE_STATUS_SET = new Set(['Casual Leave', 'Sick Leave', 'Personal Leave', 'Government Holiday']);
+
+function formatShortDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '').trim());
+  if (!m) return String(iso || '').toUpperCase();
+  const mon = SHORT_MONTHS[Number(m[2]) - 1] || m[2];
+  return `${m[3]} ${mon} ${m[1].slice(2)}`;
+}
 import { hasPerm } from '../lib/permissions.js';
 import { DownloadIcon } from './Icons.jsx';
 
@@ -29,6 +39,11 @@ export default function Reports({ employees, attendance, holidays = [], company,
   const [clAllTime, setClAllTime] = useState(false);
   const [clFrom, setClFrom] = useState(t.slice(0, 7) + '-01');
   const [clTo, setClTo] = useState(t);
+
+  // Short Leave Report state
+  const [shortFrom, setShortFrom] = useState(t.slice(0, 7) + '-01');
+  const [shortTo, setShortTo] = useState(t);
+  const [shortSite, setShortSite] = useState('');
 
   const clientSites = useMemo(() => {
     const map = new Map();
@@ -457,6 +472,53 @@ export default function Reports({ employees, attendance, holidays = [], company,
 
   const overallNumCols = new Set([0, 5, 6, 7, 8, 9, 10, 11, 12]);
 
+  // Short Leave Report calculations (deduplicated per empId+date; Present & Absent/LOP excluded)
+  const shortReportData = useMemo(() => {
+    const invalidRange = Boolean(shortFrom && shortTo && shortTo < shortFrom);
+    const filterKey = shortSite ? shortSite.trim().toLowerCase() : '';
+    const scopedEmployees = employees.filter((x) => {
+      if (!filterKey) return true;
+      const s = (String(x.site || '').trim() || 'Unassigned').toLowerCase();
+      return s === filterKey;
+    });
+
+    const leaveCountByEmp = new Map();
+    if (!invalidRange && shortFrom && shortTo) {
+      mergedAttendance.forEach((r) => {
+        if (!r || !r.empId || !r.date) return;
+        if (r.date < shortFrom || r.date > shortTo) return;
+        if (!LEAVE_STATUS_SET.has(r.status)) return;
+        leaveCountByEmp.set(r.empId, (leaveCountByEmp.get(r.empId) || 0) + 1);
+      });
+    }
+
+    const rows = scopedEmployees.map((x) => ({
+      id: x.id,
+      name: String(x.name || '-').trim(),
+      leaveDays: leaveCountByEmp.get(x.id) || 0,
+    }));
+
+    const companyName = String(company?.name || '').trim() || 'COMPANY NAME';
+    const rangeText = shortFrom && shortTo
+      ? `${formatShortDate(shortFrom)} TO ${formatShortDate(shortTo)}`
+      : '';
+
+    return {
+      invalidRange,
+      companyName: companyName.toUpperCase(),
+      rangeText,
+      fromDate: shortFrom,
+      toDate: shortTo,
+      rows,
+    };
+  }, [employees, mergedAttendance, shortFrom, shortTo, shortSite, company?.name]);
+
+  const exportShortReport = (fn) => {
+    if (shortReportData.invalidRange) return alert('End Date cannot be earlier than Start Date.');
+    if (!shortReportData.rows.length) return alert('No employees found for the selected scope.');
+    fn(shortReportData);
+  };
+
   return (
     <div>
       <div className="bar">
@@ -473,6 +535,9 @@ export default function Reports({ employees, attendance, holidays = [], company,
           </button>
           <button type="button" className={sectionView === 'client' ? 'tab-btn active' : 'tab-btn'} onClick={() => setSectionView('client')}>
             Client-wise Report
+          </button>
+          <button type="button" className={sectionView === 'short' ? 'tab-btn active' : 'tab-btn'} onClick={() => setSectionView('short')}>
+            Short Report Download
           </button>
         </div>
       </div>
@@ -942,6 +1007,117 @@ export default function Reports({ employees, attendance, holidays = [], company,
                   </tr>
                 </tfoot>
               )}
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 4: SHORT LEAVE REPORT (COMPACT 2-COLUMN FORMAT) */}
+      {sectionView === 'short' && (
+        <section className="report-section" aria-label="Short Leave Report">
+          <div className="panel">
+            <h3 style={{ marginTop: 0 }}>Short Leave Report</h3>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Compact printable leave summary showing only employee name and total leave days (NIL if none). Present, Sundays, and Absent / LOP are excluded.
+            </p>
+            <div className="form" style={{ marginTop: 12 }}>
+              <label>
+                Start Date
+                <input
+                  type="date"
+                  value={shortFrom}
+                  onChange={(ev) => setShortFrom(ev.target.value)}
+                />
+              </label>
+              <label>
+                End Date
+                <input
+                  type="date"
+                  value={shortTo}
+                  min={shortFrom || undefined}
+                  onChange={(ev) => setShortTo(ev.target.value)}
+                />
+              </label>
+              {clientSites.length > 1 && (
+                <label>
+                  Client / Site
+                  <select value={shortSite} onChange={(ev) => setShortSite(ev.target.value)}>
+                    <option value="">All Clients</option>
+                    {clientSites.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            {shortReportData.invalidRange && (
+              <div className="alert">End Date cannot be earlier than Start Date.</div>
+            )}
+
+            <div className="row-end">
+              {canPdf && (
+                <button
+                  type="button"
+                  className="btn-icon"
+                  disabled={shortReportData.invalidRange || !shortReportData.rows.length}
+                  onClick={() => exportShortReport(shortLeaveReportPdf)}
+                >
+                  <DownloadIcon size={15} /> Download Short Report PDF
+                </button>
+              )}
+              {canExcel && (
+                <button
+                  type="button"
+                  className="primary btn-icon"
+                  disabled={shortReportData.invalidRange || !shortReportData.rows.length}
+                  onClick={() => exportShortReport(shortLeaveReportXlsx)}
+                >
+                  <DownloadIcon size={15} /> Download Short Report Excel
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="panel tablewrap" style={{ maxWidth: 680 }}>
+            <table className="report-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th
+                    colSpan="2"
+                    style={{ textAlign: 'center', fontSize: 15, fontWeight: 700, padding: '10px 12px', letterSpacing: '0.02em' }}
+                  >
+                    {shortReportData.companyName}
+                  </th>
+                </tr>
+                <tr>
+                  <th
+                    colSpan="2"
+                    style={{ textAlign: 'center', fontSize: 13, fontWeight: 700, padding: '8px 12px' }}
+                  >
+                    {shortReportData.rangeText}
+                  </th>
+                </tr>
+                <tr>
+                  <th style={{ textAlign: 'left', fontWeight: 700, padding: '8px 12px' }}>NAME</th>
+                  <th style={{ textAlign: 'center', fontWeight: 700, padding: '8px 12px', width: 140 }}>LEAVE DAYS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shortReportData.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td style={{ textAlign: 'left', padding: '7px 12px' }}>{r.name.toUpperCase()}</td>
+                    <td style={{ textAlign: 'center', fontWeight: 700, padding: '7px 12px' }}>
+                      {r.leaveDays > 0 ? r.leaveDays : 'NIL'}
+                    </td>
+                  </tr>
+                ))}
+                {!shortReportData.rows.length && (
+                  <tr>
+                    <td colSpan="2" className="empty">No employees found for the selected scope.</td>
+                  </tr>
+                )}
+              </tbody>
             </table>
           </div>
         </section>

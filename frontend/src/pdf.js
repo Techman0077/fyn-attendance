@@ -892,3 +892,151 @@ export function clientSummaryReportXlsx(data, co) {
     : '';
   XLSX.writeFile(wb, `client-wise-attendance-report${suffix}.xlsx`);
 }
+
+// ============================================================================
+// SHORT LEAVE REPORT (Compact A4 Portrait PDF + Excel)
+// Exact structure:
+//   Row 1 (merged): Company Name
+//   Row 2 (merged): DD MMM YY TO DD MMM YY
+//   Row 3 (header): NAME | LEAVE DAYS
+//   Body rows:      Employee Name | count or NIL
+// ============================================================================
+export function shortLeaveReportPdf(data) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const companyTitle = String(data?.companyName || 'COMPANY NAME').trim().toUpperCase() || 'COMPANY NAME';
+  const rangeText = String(data?.rangeText || '').trim().toUpperCase();
+  const rows = Array.isArray(data?.rows) ? data.rows : [];
+
+  const body = rows.map((r) => [
+    String(r.name || '-').trim().toUpperCase(),
+    r.leaveDays > 0 ? String(r.leaveDays) : 'NIL',
+  ]);
+
+  autoTable(doc, {
+    startY: 16,
+    margin: { left: 16, right: 16, top: 16, bottom: 16 },
+    tableWidth: 178,
+    theme: 'grid',
+    head: [
+      [
+        {
+          content: companyTitle,
+          colSpan: 2,
+          styles: {
+            halign: 'center',
+            valign: 'middle',
+            fontStyle: 'bold',
+            fontSize: 13,
+            textColor: [15, 23, 42],
+            fillColor: [241, 245, 249],
+            cellPadding: { top: 4, bottom: 4, left: 4, right: 4 },
+          },
+        },
+      ],
+      [
+        {
+          content: rangeText,
+          colSpan: 2,
+          styles: {
+            halign: 'center',
+            valign: 'middle',
+            fontStyle: 'bold',
+            fontSize: 10,
+            textColor: [30, 41, 59],
+            fillColor: [248, 250, 252],
+            cellPadding: { top: 3, bottom: 3, left: 4, right: 4 },
+          },
+        },
+      ],
+      [
+        {
+          content: 'NAME',
+          styles: {
+            halign: 'left',
+            valign: 'middle',
+            fontStyle: 'bold',
+            fontSize: 9.5,
+            textColor: [255, 255, 255],
+            fillColor: [30, 41, 59],
+            cellPadding: { top: 3, bottom: 3, left: 4, right: 4 },
+          },
+        },
+        {
+          content: 'LEAVE DAYS',
+          styles: {
+            halign: 'center',
+            valign: 'middle',
+            fontStyle: 'bold',
+            fontSize: 9.5,
+            textColor: [255, 255, 255],
+            fillColor: [30, 41, 59],
+            cellPadding: { top: 3, bottom: 3, left: 4, right: 4 },
+          },
+        },
+      ],
+    ],
+    body,
+    styles: {
+      font: 'helvetica',
+      fontSize: 9.2,
+      textColor: [15, 23, 42],
+      lineColor: [100, 116, 139],
+      lineWidth: 0.25,
+      cellPadding: { top: 2.6, bottom: 2.6, left: 4, right: 4 },
+    },
+    alternateRowStyles: {
+      fillColor: [249, 250, 251],
+    },
+    columnStyles: {
+      0: { cellWidth: 132, halign: 'left' },
+      1: { cellWidth: 46, halign: 'center', fontStyle: 'bold' },
+    },
+    showHead: 'everyPage',
+  });
+
+  const safeFrom = String(data?.fromDate || 'start').replace(/[^0-9-]/g, '');
+  const safeTo = String(data?.toDate || 'end').replace(/[^0-9-]/g, '');
+  doc.save(`short-leave-report-${safeFrom}_to_${safeTo}.pdf`);
+}
+
+export function shortLeaveReportXlsx(data) {
+  const companyTitle = String(data?.companyName || 'COMPANY NAME').trim().toUpperCase() || 'COMPANY NAME';
+  const rangeText = String(data?.rangeText || '').trim().toUpperCase();
+  const rows = Array.isArray(data?.rows) ? data.rows : [];
+
+  const bodyRows = rows.map((r) => [
+    String(r.name || '-').trim().toUpperCase(),
+    r.leaveDays > 0 ? r.leaveDays : 'NIL',
+  ]);
+
+  const sheetRows = [
+    [companyTitle, ''],
+    [rangeText, ''],
+    ['NAME', 'LEAVE DAYS'],
+    ...bodyRows,
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(sheetRows);
+  const maxNameLen = bodyRows.reduce((max, r) => Math.max(max, String(r[0] || '').length), 20);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 1 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 1 } },
+  ];
+  ws['!cols'] = [
+    { wch: Math.min(48, Math.max(26, maxNameLen + 4)) },
+    { wch: 16 },
+  ];
+  ws['!rows'] = [
+    { hpt: 24 },
+    { hpt: 20 },
+    { hpt: 22 },
+    ...bodyRows.map(() => ({ hpt: 19 })),
+  ];
+  ws['!margins'] = { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 };
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Short Leave Report');
+  const safeFrom = String(data?.fromDate || 'start').replace(/[^0-9-]/g, '');
+  const safeTo = String(data?.toDate || 'end').replace(/[^0-9-]/g, '');
+  XLSX.writeFile(wb, `short-leave-report-${safeFrom}_to_${safeTo}.xlsx`);
+}
