@@ -89,6 +89,7 @@ export default function App() {
   const [connStatus, setConnStatus] = useState('checking'); // 'checking' | 'ok' | 'waking' | 'offline' | 'network_offline'
   const wakeActiveRef = useRef(false);
   const wakeAbortRef = useRef(null);
+  const lastHealthOkAtRef = useRef(0);
   const workspaceLoadRef = useRef(null);
   const mountedRef = useRef(true);
   const accessRef = useRef(null);
@@ -189,6 +190,8 @@ export default function App() {
       return;
     }
     if (!manual && wakeActiveRef.current) return;
+    // Prevent repeated health-check bursts right after a confirmed healthy response
+    if (!manual && Date.now() - lastHealthOkAtRef.current < 10000) return;
 
     // Cancel any previous check so manual Retry always runs immediately
     wakeAbortRef.current?.abort();
@@ -213,6 +216,7 @@ export default function App() {
         if (!mountedRef.current || controller.signal.aborted || health.aborted) return;
 
         if (health.ok) {
+          lastHealthOkAtRef.current = Date.now();
           setConnStatus('ok');
           const token = getAuthToken();
           if (token && !accessRef.current) {
@@ -250,6 +254,7 @@ export default function App() {
     const unsubscribe = subscribeConnectionStatus((status) => {
       if (!mountedRef.current) return;
       if (status === 'ok') {
+        lastHealthOkAtRef.current = Date.now();
         wakeAbortRef.current?.abort();
         wakeActiveRef.current = false;
         setConnStatus('ok');
@@ -257,8 +262,10 @@ export default function App() {
         wakeAbortRef.current?.abort();
         setConnStatus('network_offline');
       } else if (status === 'reconnecting') {
-        setConnStatus((prev) => (prev === 'network_offline' ? prev : 'waking'));
-        runHealthCheck({ manual: false });
+        if (Date.now() - lastHealthOkAtRef.current >= 10000) {
+          setConnStatus((prev) => (prev === 'network_offline' ? prev : 'waking'));
+          runHealthCheck({ manual: false });
+        }
       }
     });
     return unsubscribe;

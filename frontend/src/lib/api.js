@@ -132,7 +132,7 @@ function classifyNetworkError(error, timedOut) {
   if (timedOut) {
     return {
       kind: 'timeout',
-      message: 'The server took too long to respond (timeout). Please wait a moment and try again.',
+      message: 'Server response timed out. Please try again.',
     };
   }
   const msg = String(error?.message || '');
@@ -148,7 +148,7 @@ function classifyNetworkError(error, timedOut) {
   ) {
     return {
       kind: 'server_down',
-      message: 'Server is restarting or temporarily unreachable. Reconnecting automatically...',
+      message: 'Unable to reach the server right now. Please check your connection and try again.',
     };
   }
   return {
@@ -194,7 +194,7 @@ async function fetchWithTimeout(
             return res;
           }
         }
-        if (!isHealthProbe) emitConnectionStatus('reconnecting');
+        // Retry silently first — avoid flashing false "Reconnecting..." banners on single brief blips
         await sleepAbortable(retryDelayWithJitter(attempt), signal);
         continue;
       }
@@ -202,6 +202,7 @@ async function fetchWithTimeout(
       if (!isHealthProbe && res.status < 500) {
         emitConnectionStatus('ok');
       } else if (!isHealthProbe && isRetryableStatus(res.status)) {
+        // Only emit after ALL retries have been exhausted
         emitConnectionStatus('reconnecting');
       }
       return res;
@@ -214,12 +215,13 @@ async function fetchWithTimeout(
       lastErr = err;
       const canRetryError = !retryOnDbReconnectingOnly && !timedOut && attempt < retries && !isBrowserOffline();
       if (canRetryError) {
-        if (!isHealthProbe) emitConnectionStatus('reconnecting');
+        // Retry silently before alarming the user
         await sleepAbortable(retryDelayWithJitter(attempt), signal);
         continue;
       }
       const { kind, message } = classifyNetworkError(err, timedOut);
       if (!isHealthProbe) {
+        // Only notify global UI when request genuinely failed after retries
         emitConnectionStatus(kind === 'offline' ? 'network_offline' : 'reconnecting');
       }
       const wrapped = new Error(message);
@@ -281,7 +283,7 @@ async function apiRequest(path, options = {}, meta = {}) {
       const fallbackMsg = isDbReconnecting
         ? 'Database is briefly reconnecting. Please try again in a few seconds.'
         : isProxyWaking
-          ? 'Server is restarting or waking up. Please wait a moment and try again.'
+          ? 'Server is temporarily unavailable. Please try again in a few seconds.'
           : res.status >= 500
             ? 'Server encountered an unexpected error. Please try again shortly.'
             : `Request failed (${res.status})`;
@@ -340,8 +342,8 @@ export async function checkBackendHealth(options = {}) {
       error: healthy
         ? ''
         : isDbReconnecting
-          ? 'Database is briefly reconnecting. Retrying automatically...'
-          : 'Server is restarting or waking up. Retrying automatically...',
+          ? 'Database is briefly connecting. Please try again in a few seconds.'
+          : 'Unable to reach the server right now. Please try again.',
       ...data,
     };
   } catch (err) {
@@ -350,7 +352,7 @@ export async function checkBackendHealth(options = {}) {
       ok: false,
       isNetworkError: Boolean(err?.isNetworkError),
       kind: err?.kind || 'server_down',
-      error: err?.message || 'Server is restarting or temporarily unreachable.',
+      error: err?.message || 'Unable to reach the server right now.',
     };
   }
 }

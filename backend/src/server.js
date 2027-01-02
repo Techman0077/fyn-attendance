@@ -63,13 +63,17 @@ app.get('/api/health/live', (req, res) => {
   });
 });
 
+let dbReady = false;
+let dbInitPromise = null;
+
 app.get('/api/health', async (req, res) => {
+  const mem = process.memoryUsage();
   let dbConnected = false;
   if (isDatabaseConnected()) {
     dbConnected = await pingDatabase();
   }
   if (!dbConnected) {
-    // Trigger reconnect without hanging health probe beyond 3s
+    // Wait up to 3s on existing singleton init/reconnect without creating duplicate pools
     const reconnectTask = ensureDbConnection()
       .then(() => pingDatabase())
       .catch((err) => {
@@ -85,21 +89,26 @@ app.get('/api/health', async (req, res) => {
     success: dbConnected,
     ok: dbConnected,
     server: 'running',
-    status: dbConnected ? 'healthy' : 'reconnecting',
-    database: dbConnected ? 'connected' : 'reconnecting',
+    status: dbConnected ? 'healthy' : 'connecting',
+    database: dbConnected ? 'connected' : 'connecting',
     db_connected: dbConnected,
+    db_ready: dbReady,
     uptime: Math.floor(process.uptime()),
+    memory_mb: {
+      rss: Math.round(mem.rss / 1048576),
+      heapUsed: Math.round(mem.heapUsed / 1048576),
+    },
     timestamp: new Date().toISOString(),
     service: 'attendance-system-backend',
   });
 });
 
-// Ensure MongoDB connection is available before serving API routes (handles brief Atlas hiccups gracefully)
+// Ensure MongoDB connection is available before serving API routes (reuses the single connection pool)
 app.use('/api', async (req, res, next) => {
-  if (req.method === 'OPTIONS' || req.path === '/health') return next();
+  if (req.method === 'OPTIONS' || req.path === '/health' || req.path === '/health/live') return next();
   if (isDatabaseConnected()) return next();
   try {
-    await ensureDbConnection();
+    await (dbInitPromise || ensureDbConnection());
     next();
   } catch (err) {
     console.error('[DB] Unavailable during API request:', err?.message || err);
@@ -130,12 +139,18 @@ app.use((req, res) => {
 app.use((err, req, res, next) => {
   ensureCorsHeaders(req, res);
   const msg = String(err?.message || 'Internal server error');
-  const isMongoTransient = /MongoNetwork|MongoServerSelection|MongoNotConnected|MongoPoolCleared|ReplicaSetNoPrimary|topology was destroyed|ECONNRESET|ETIMEDOUT|socket hang up|HandshakeError|SSL routines/i.test(
-    `${err?.name || ''} ${msg}`
-  );
-  console.error('[API Error]', msg);
+  const errName = String(err?.name || '');
+  const isClosedTopology = /MongoTopologyClosed|MongoClientClosed|topology was destroyed/i.test(`${errName} ${msg}`);
+  const isMongoTransient =
+    isClosedTopology ||
+    /MongoNetwork|MongoServerSelection|MongoNotConnected|MongoPoolCleared|ReplicaSetNoPrimary/i.test(`${errName} ${msg}`);
+  console.error('[API Error]', errName || 'Error', msg);
   if (isMongoTransient) {
-    resetDatabaseConnection(err?.name || 'transient MongoDB error');
+    // Only reset the shared pool if MongoDB explicitly reports a permanently closed topology/client.
+    // Let the MongoDB driver heal transient socket errors internally without kicking off other users.
+    if (isClosedTopology) {
+      resetDatabaseConnection(errName || 'topology closed');
+    }
     return res.status(503).json({
       error: 'Database is temporarily reconnecting. Please try again in a few seconds.',
       code: 'DB_RECONNECTING',
@@ -169,14 +184,19 @@ process.on('uncaughtException', (err) => {
   console.error('[Process] Uncaught Exception:', err?.message || err);
 });
 
+async function initializeBackendServices() {
+  await initDatabaseWithRetry(5, 2000);
+  await verifySuperAdminInDb();
+  await migrateInlineSettingsImages();
+  dbReady = true;
+  console.log('[Startup] MongoDB, Super Admin check, and settings migration complete.');
+}
+
 async function start() {
   console.log(`[Startup] Starting FYNSEA Attendance Backend (${new Date().toISOString()})`);
   console.log(`[Startup] Node ${process.version}, PORT=${CONFIG.port}, DB=${CONFIG.mongoDbName}`);
 
-  await initDatabaseWithRetry();
-  await verifySuperAdminInDb();
-  await migrateInlineSettingsImages();
-
+  // Bind HTTP port immediately so Render health checks & CORS preflights respond right away during cold start
   const server = app.listen(CONFIG.port, '0.0.0.0', () => {
     console.log(`[Server] Listening on http://0.0.0.0:${CONFIG.port}`);
     console.log(`[CORS] Allowed origins: ${CONFIG.allowedOrigins.join(', ')} (+ fyn-attendance-*.vercel.app previews)`);
@@ -188,6 +208,13 @@ async function start() {
   server.keepAliveTimeout = 120000;
   server.headersTimeout = 125000;
   server.requestTimeout = 60000;
+
+  // Initialize MongoDB in background using a single shared promise (API routes await it cleanly)
+  dbInitPromise = initializeBackendServices().catch((err) => {
+    console.error('[Startup DB Init Error]', err?.message || err);
+  }).finally(() => {
+    dbInitPromise = null;
+  });
 
   const shutdown = async (signal) => {
     console.log(`[Shutdown] Received ${signal}, closing server and MongoDB...`);

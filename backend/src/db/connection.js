@@ -148,6 +148,13 @@ export async function initDatabase() {
     nextClient.on('error', (err) => {
       console.error('[DB] MongoDB client error:', err?.message || err);
     });
+    nextClient.on('topologyClosed', () => {
+      console.warn('[DB] MongoDB topology closed.');
+      if (client === nextClient) {
+        client = null;
+        database = null;
+      }
+    });
     nextClient.on('close', () => {
       console.warn('[DB] MongoDB connection closed.');
       if (client === nextClient) {
@@ -187,6 +194,7 @@ export async function initDatabase() {
 
 export async function ensureDbConnection() {
   if (database) return database;
+  if (connectPromise) return connectPromise;
   return initDatabase();
 }
 
