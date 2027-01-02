@@ -107,7 +107,7 @@ export default function Login({
       } else if (error?.kind === 'db_reconnecting') {
         setErr('Database is briefly reconnecting. Please try again in a few seconds.');
       } else if (error?.kind === 'proxy_waking') {
-        setErr('Server is restarting or waking up. Please wait a moment and try again.');
+        setErr('Server is temporarily unavailable. Please try again in a few seconds.');
       } else if (error?.kind === 'cors') {
         setErr('Request blocked by browser CORS policy. Please verify allowed origins on the backend.');
       } else if (error?.kind === 'server_error') {
@@ -117,7 +117,7 @@ export default function Login({
         if (health?.ok) {
           setErr('Server is reachable, but the login request was blocked or interrupted. Please verify CORS settings or try again.');
         } else {
-          setErr(health?.error || 'Server is restarting or temporarily unreachable. Please try again in a moment.');
+          setErr(health?.error || 'Unable to reach the server right now. Please check your connection and try again.');
         }
       } else {
         setErr(error?.message || 'Sign-in failed. Please verify your username and password.');

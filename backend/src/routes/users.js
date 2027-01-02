@@ -9,7 +9,7 @@ import {
 } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logActivity } from '../utils/audit.js';
-import { hashPassword, uid } from '../utils/crypto.js';
+import { hashPasswordAsync, uid } from '../utils/crypto.js';
 
 const router = Router();
 
@@ -370,7 +370,7 @@ router.post(
 
     const id = uid();
     const now = nowSqlDateTime();
-    const pwHash = hashPassword(password);
+    const pwHash = await hashPasswordAsync(password);
     const effectiveSite = assignedSite || linkedEmployee?.site || '';
 
     await col('users').insertOne({
@@ -610,7 +610,7 @@ router.post(
 
     await col('users').updateOne(
       { id: userId },
-      { $set: { password_hash: hashPassword(newPassword), updated_at: nowSqlDateTime() } }
+      { $set: { password_hash: await hashPasswordAsync(newPassword), updated_at: nowSqlDateTime() } }
     );
     await logActivity({
       userId: req.user.id,

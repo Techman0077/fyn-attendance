@@ -65,26 +65,44 @@ app.get('/api/health/live', (req, res) => {
 
 let dbReady = false;
 let dbInitPromise = null;
+let lastHealthPing = { at: 0, ok: false, pingMs: null };
+const HEALTH_PING_CACHE_MS = 5000;
 
 app.get('/api/health', async (req, res) => {
   const mem = process.memoryUsage();
+  const now = Date.now();
   let dbConnected = false;
-  if (isDatabaseConnected()) {
-    dbConnected = await pingDatabase();
+  let dbPingMs = lastHealthPing.pingMs;
+
+  // Reuse cached ping for 5s so frequent health checks never overload MongoDB
+  if (isDatabaseConnected() && now - lastHealthPing.at < HEALTH_PING_CACHE_MS) {
+    dbConnected = lastHealthPing.ok;
+  } else {
+    if (isDatabaseConnected()) {
+      const tp0 = performance.now();
+      dbConnected = await pingDatabase();
+      dbPingMs = Math.round(performance.now() - tp0);
+    }
+    if (!dbConnected) {
+      const reconnectTask = ensureDbConnection()
+        .then(async () => {
+          const tp0 = performance.now();
+          const ok = await pingDatabase();
+          dbPingMs = Math.round(performance.now() - tp0);
+          return ok;
+        })
+        .catch((err) => {
+          console.error('[Health] MongoDB reconnect failed:', err?.message || err);
+          return false;
+        });
+      dbConnected = await Promise.race([
+        reconnectTask,
+        new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
+      ]);
+    }
+    lastHealthPing = { at: Date.now(), ok: dbConnected, pingMs: dbPingMs };
   }
-  if (!dbConnected) {
-    // Wait up to 3s on existing singleton init/reconnect without creating duplicate pools
-    const reconnectTask = ensureDbConnection()
-      .then(() => pingDatabase())
-      .catch((err) => {
-        console.error('[Health] MongoDB reconnect failed:', err?.message || err);
-        return false;
-      });
-    dbConnected = await Promise.race([
-      reconnectTask,
-      new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
-    ]);
-  }
+
   res.status(dbConnected ? 200 : 503).json({
     success: dbConnected,
     ok: dbConnected,
@@ -93,6 +111,7 @@ app.get('/api/health', async (req, res) => {
     database: dbConnected ? 'connected' : 'connecting',
     db_connected: dbConnected,
     db_ready: dbReady,
+    db_ping_ms: dbPingMs,
     uptime: Math.floor(process.uptime()),
     memory_mb: {
       rss: Math.round(mem.rss / 1048576),

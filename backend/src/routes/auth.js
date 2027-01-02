@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { col, escapeRegex, nowSqlDateTime, parseJsonField } from '../db/connection.js';
-import { hashPassword, signToken, verifyPassword, verifyPasswordAsync } from '../utils/crypto.js';
+import { hashPasswordAsync, signToken, verifyPasswordAsync } from '../utils/crypto.js';
 import { logActivity } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { buildUserAccess, requireAuth } from '../middleware/auth.js';
@@ -179,11 +179,11 @@ router.post(
       { id: req.user.id },
       { projection: { _id: 0, password_hash: 1 } }
     );
-    if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+    if (!row || !(await verifyPasswordAsync(currentPassword, row.password_hash))) {
       return res.status(400).json({ error: 'Current password is incorrect.' });
     }
 
-    const nextHash = hashPassword(newPassword);
+    const nextHash = await hashPasswordAsync(newPassword);
     await col('users').updateOne(
       { id: req.user.id },
       { $set: { password_hash: nextHash, updated_at: nowSqlDateTime() } }
